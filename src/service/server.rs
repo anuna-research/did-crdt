@@ -16,6 +16,10 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
+    extract::Request,
+    http::{header, HeaderValue},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
     Router,
 };
@@ -165,7 +169,25 @@ pub fn build_router(state: AppState) -> Router {
         .route("/:did", get(handlers::resolve_did))
         // Delta submission
         .route("/dids/:did/deltas", post(handlers::submit_delta))
+        .layer(middleware::from_fn(allow_cross_origin_reads))
         .with_state(state)
+}
+
+/// Every response carries `access-control-allow-origin: *`.
+///
+/// DID documents and their signed closures are public, verifier-replayed
+/// material — a browser verifier (the chat application's credential/v2
+/// payload check) fetches them cross-origin, and without this header the
+/// browser blocks the read and the pairing ceremony dies at its final step.
+/// A wildcard grants no authority: writes stay POST-only and are refused by
+/// their own handlers, and nothing here is credentialed.
+async fn allow_cross_origin_reads(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    response
 }
 
 // ── Server ────────────────────────────────────────────────────────────────────
@@ -437,6 +459,30 @@ mod tests {
 
     fn make_app() -> Router {
         build_router(AppState::new())
+    }
+
+    /// A browser verifier fetches DID documents cross-origin; every response —
+    /// hits and misses alike — must carry the CORS read header or the browser
+    /// discards the body and the caller sees only an opaque network error.
+    #[tokio::test]
+    async fn every_response_allows_cross_origin_reads() {
+        let app = make_app();
+        for uri in ["/health", "/did:crdt:absent"] {
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .header("origin", "https://chat.anuna.io")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|value| value.to_str().ok()),
+                Some("*"),
+                "{uri} must be readable cross-origin",
+            );
+        }
     }
 
     // ── Timeout defaults ──────────────────────────────────────────────────────
