@@ -60,6 +60,8 @@ flowchart LR
     revgset -. "VC status<br/>(out-of-band)" .-> DID
 ```
 
+The core uses [CBCL v0.3.1](https://git.anuna.io/anuna-research/cbcl-rs/src/tag/v0.3.1) through the pinned `cbcl-core` crate. CBCL advances hybrid clocks and joins credential and key revocations (`Addrs`), metadata and key rotations (`Chain`), and deactivation (`Bool`). Verification records retain typed set union. Service endpoints retain their observed-remove dots and version vectors. The signed JSON delta format, parent hashes and DID authorization rules remain unchanged.
+
 An incoming signed delta is signature-verified and dispatched to the appropriate CRDT field. Verification methods and their revocations form a 2P-Set (`authorized = added \ revoked`). The product of these seven CRDTs is itself a CRDT — by the CALM theorem the state-based merge is order-independent — and is projected to a W3C DID Document by `resolve()`. Credential revocations live in a separate G-Set consumed by VC verifiers, not the DID Document itself.
 
 ## Features

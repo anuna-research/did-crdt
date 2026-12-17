@@ -54,12 +54,8 @@ structural change closes three gaps that SPEC-032 and SPEC-035 leave open:
    and late-joiner sync, the "delta discovery" SPEC-032 §V describes as designed
    but unbuilt.
 
-The Merkle DAG is a **native did-crdt construct and introduces no dependency on
-cbcl-rs.** cbcl SPEC-003 is cited as prior art: did-crdt has already
-re-implemented its lattice algebra natively (`core::admission`, SPEC-035), and
-its Lean proofs MAY be *adapted* where that is cheaper than re-deriving them.
-Convergence with cbcl on a shared substrate is opportunistic — pursued only where
-it is advantageous, never required.
+The Merkle DAG and admission checks remain native to did-crdt. The field
+joins and hybrid clock share CBCL v0.3.1 primitives as described in D3.
 
 > **Not on the paper's critical path.** This is a research-program milestone, not
 > part of the DAPPS 2026 revision (SPEC-035 §6). The paper's coordination-free
@@ -156,11 +152,13 @@ following are **decided** (not open):
 - **D2 — identifier derivation may change.** The genesis payload now includes the
   (empty) parent set; `did = BLAKE3-256(canonical genesis incl. parents)`. No
   version flag is required.
-- **D3 — native encoding and algebra; no cbcl dependency.** did-crdt keeps its
-  canonical-JSON + BLAKE3-256 delta format and adds `parents`. The admission
-  lattice is already native (`core::admission`, SPEC-035). cbcl SPEC-003 is prior
-  art only: its Lean proofs MAY be adapted as a convenience, but did-crdt takes
-  no dependency on cbcl's crate or its S-expression message store.
+- **D3 — native encoding with CBCL field joins.** Keep canonical JSON,
+  BLAKE3-256 parent hashes and DID admission (SPEC-035). Use `cbcl-core`
+  0.3.1 for HLC advancement, revocation unions, deactivation and register
+  selection. Encode node IDs as fixed-width hexadecimal and rotation hashes
+  as lowercase hexadecimal to preserve unsigned and bytewise tie ordering.
+  Typed verification records and endpoint causal contexts retain their own
+  joins. No CBCL message envelope enters the signed delta.
 - **D4 — signatures cover parents.** `parents` is part of `signing_input`, so a
   delta cannot be re-parented without invalidating its signature.
 - **D5 — HLC is retained but demoted.** HLC continues to order `LWW-Map` metadata
