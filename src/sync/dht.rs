@@ -133,6 +133,8 @@ impl PkarrBackend {
 
 // ── DhtNode ───────────────────────────────────────────────────────────────────
 
+type AddressStore = Arc<Mutex<HashMap<[u8; 32], NodeAddr>>>;
+
 /// DHT peer discovery node (CON-006).
 ///
 /// Wraps a pkarr relay backend and provides:
@@ -147,7 +149,7 @@ pub struct DhtNode {
     /// Keyed by `derive_keypair(did).public_key().to_bytes()`.
     /// When set, `publish` writes the full `NodeAddr` here and `lookup` returns
     /// it so in-process tests get direct socket addresses without a relay.
-    addr_store: Option<Arc<Mutex<HashMap<[u8; 32], NodeAddr>>>>,
+    addr_store: Option<AddressStore>,
     /// Last successful publication per DID, for trigger-1 deduplication
     /// (CON-006 §publication). The refresh task bypasses this.
     published: Mutex<HashMap<Did, (std::time::Instant, NodeAddr)>>,
@@ -176,7 +178,7 @@ impl DhtNode {
     /// node B can retrieve node A's direct socket address after it publishes.
     pub fn new_in_process(
         store: Arc<Mutex<HashMap<[u8; 32], SignedPacket>>>,
-        addr_store: Arc<Mutex<HashMap<[u8; 32], NodeAddr>>>,
+        addr_store: AddressStore,
         lookup_timeout: Duration,
     ) -> Self {
         Self {
