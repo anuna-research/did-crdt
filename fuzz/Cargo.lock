@@ -104,6 +104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cbcl-parser"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f003070826fdbf5efbe4cc048891716914972d17cb7b4940b18cc65187509233"
+dependencies = [
+ "cbcl-core",
+]
+
+[[package]]
 name = "cc"
 version = "1.2.56"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -208,6 +217,7 @@ dependencies = [
  "base64ct",
  "blake3",
  "cbcl-core",
+ "cbcl-parser",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "getrandom 0.3.4",

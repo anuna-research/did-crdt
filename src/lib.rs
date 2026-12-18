@@ -71,5 +71,6 @@ pub use crate::core::{
     delta::SignedDelta,
     did::Did,
     document::Document,
+    escrow::EscrowDocument,
     resolve::{DidDocument, ResolutionResult},
 };

@@ -64,6 +64,13 @@ The core uses [CBCL v0.3.1](https://git.anuna.io/anuna-research/cbcl-rs/src/tag/
 
 An incoming signed delta is signature-verified and dispatched to the appropriate CRDT field. Verification methods and their revocations form a 2P-Set (`authorized = added \ revoked`). The product of these seven CRDTs is itself a CRDT — by the CALM theorem the state-based merge is order-independent — and is projected to a W3C DID Document by `resolve()`. Credential revocations live in a separate G-Set consumed by VC verifiers, not the DID Document itself.
 
+## Transferable controller
+
+[Run the CBCL escrow profile](docs/escrow.md) to create a signed DID, register
+a successor, transfer the single controller right, and sync verified evidence.
+The Rust API is `EscrowDocument`. The CLI is `did-crdt-escrow` and the HTTP
+routes are under `/escrow/:did`.
+
 ## Features
 
 - **Pure core with zero I/O** — deterministic CRDT logic with no async, no side effects

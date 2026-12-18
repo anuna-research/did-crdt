@@ -139,6 +139,7 @@ pub fn build_router(state: AppState) -> Router {
         // Delta submission
         .route("/dids/:did/deltas", post(handlers::submit_delta))
         .with_state(state)
+        .merge(super::escrow::router())
 }
 
 // ── Server ────────────────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ anchor  = []
 [dependencies]
 # ── pure core ────────────────────────────────────────────────────────────────
 cbcl-core = "=0.3.1"
+cbcl-parser = { version = "=0.3.1", default-features = false }
 blake3  = "1"
 serde   = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -7,6 +7,7 @@
 //! - `POST /dids/{did}/deltas` — submit a signed delta
 //! - `GET  /metrics`           — prometheus metrics endpoint
 
+mod escrow;
 pub mod handlers;
 pub mod metrics;
 pub mod server;
