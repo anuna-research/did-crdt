@@ -11,10 +11,15 @@
 //! | GET    | /:did                 | resolve a DID to a DID doc     |
 //! | POST   | /dids/:did/deltas     | submit a signed delta          |
 //! | GET    | /metrics              | prometheus metrics             |
+//! | GET    | /health               | liveness + storage/sync status |
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
+    extract::Request,
+    http::{header, HeaderValue},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
     Router,
 };
@@ -51,11 +56,27 @@ pub struct ServerConfig {
     pub disable_dht_publish: bool,
 
     /// Total timeout for cold-start DID resolution (DHT lookup + bootstrap).
-    /// Env: `RESOLVE_TIMEOUT_MS`, default: `10_000`.
+    /// Env: `RESOLVE_TIMEOUT_MS`, default: `1_500`.
+    ///
+    /// THE DEFAULT IS SET BY THE CALLER'S DEADLINE, NOT BY OUR PATIENCE.
+    /// Selfsame's resolver client — the one client `did-crdt-service-v1` is
+    /// defined for — gives the whole HTTP request 3,000 ms
+    /// (`selfsame-app-identity-net`, `RESOLVER_DEADLINE`). A resolution that
+    /// takes longer than that is not a slow answer, it is no answer: the caller
+    /// has already recorded a timeout and moved on, so every millisecond spent
+    /// past its deadline is spent on nobody's behalf.
+    ///
+    /// 1,500 ms leaves the rest of that budget for connection setup, TLS and
+    /// transfer. It is deliberately well under, rather than just under, because
+    /// the deadline covers the round trip and we do not know the caller's RTT.
     pub resolve_timeout_ms: u64,
 
     /// DHT lookup sub-timeout in milliseconds.
-    /// Env: `DHT_LOOKUP_TIMEOUT_MS`, default: `5_000`.
+    /// Env: `DHT_LOOKUP_TIMEOUT_MS`, default: `1_000`.
+    ///
+    /// Kept strictly below `resolve_timeout_ms` so the two are coherent: a sub-
+    /// timeout longer than the total it sits inside can never be the thing that
+    /// fires, which makes it a number that looks like a control and is not one.
     pub dht_lookup_timeout_ms: u64,
 
     /// Opt this node into bootstrapping every DID announced on the gossip
@@ -75,8 +96,8 @@ impl Default for ServerConfig {
             // a service-only build (no "sync" feature).
             dht_relay_url: "https://relay.pkarr.org".to_owned(),
             disable_dht_publish: false,
-            resolve_timeout_ms: 10_000,
-            dht_lookup_timeout_ms: 5_000,
+            resolve_timeout_ms: 1_500,
+            dht_lookup_timeout_ms: 1_000,
             replicate_all: false,
         }
     }
@@ -95,9 +116,16 @@ pub struct AppState {
     /// DHT node for peer discovery and genesis bootstrap.
     #[cfg(feature = "sync")]
     pub dht: Option<Arc<crate::sync::dht::DhtNode>>,
+    /// Durable snapshot store, present only when `STORAGE_PATH` is configured.
+    ///
+    /// `None` means the `DocStore` is the only copy of the state and the
+    /// process is ephemeral.
+    #[cfg(feature = "sync")]
+    pub persistence: Option<Arc<crate::sync::store::FsBlobStore>>,
     /// Prometheus metrics.
     pub metrics: Arc<Metrics>,
-    /// Total timeout for cold-start DID resolution.
+    /// Total timeout for cold-start DID resolution. See
+    /// [`ServerConfig::resolve_timeout_ms`] for why the default is what it is.
     pub resolve_timeout: Duration,
 }
 
@@ -110,8 +138,10 @@ impl AppState {
             live_node: None,
             #[cfg(feature = "sync")]
             dht: None,
+            #[cfg(feature = "sync")]
+            persistence: None,
             metrics: Arc::new(Metrics::new()),
-            resolve_timeout: Duration::from_millis(10_000),
+            resolve_timeout: Duration::from_millis(1_500),
         }
     }
 }
@@ -132,14 +162,33 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         // DID creation
         .route("/dids", post(handlers::create_did))
-        // DID resolution — static `/metrics` is registered first so it takes
+        // DID resolution — the static routes are registered first so they take
         // precedence over the dynamic `/:did` pattern.
         .route("/metrics", get(handlers::get_metrics))
+        .route("/health", get(handlers::get_health))
         .route("/:did", get(handlers::resolve_did))
         // Delta submission
         .route("/dids/:did/deltas", post(handlers::submit_delta))
         .with_state(state)
         .merge(super::escrow::router())
+        .layer(middleware::from_fn(allow_cross_origin_reads))
+}
+
+/// Every response carries `access-control-allow-origin: *`.
+///
+/// DID documents and their signed closures are public, verifier-replayed
+/// material — a browser verifier (the chat application's credential/v2
+/// payload check) fetches them cross-origin, and without this header the
+/// browser blocks the read and the pairing ceremony dies at its final step.
+/// A wildcard grants no authority: writes stay POST-only and are refused by
+/// their own handlers, and nothing here is credentialed.
+async fn allow_cross_origin_reads(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    response
 }
 
 // ── Server ────────────────────────────────────────────────────────────────────
@@ -162,7 +211,52 @@ impl Server {
         {
             use crate::sync::dht::DhtNode;
             use crate::sync::live::{topic_for, LiveNode};
+            use crate::sync::store::BlobStore;
             use std::time::Duration;
+
+            // Open the durable store and recover prior state *before* the node
+            // joins the mesh, so a restarted replica announces what it already
+            // holds rather than re-bootstrapping it from peers.
+            if let Some(ref path) = config.storage_path {
+                match BlobStore::new_fs(path).await {
+                    Ok(store) => {
+                        match store.load_all().await {
+                            Ok(docs) => {
+                                let recovered = docs.len();
+                                {
+                                    let mut guard = state.docs.lock();
+                                    for doc in docs {
+                                        guard.insert(doc.did.clone(), doc);
+                                    }
+                                }
+                                eprintln!(
+                                    "did-crdt: recovered {recovered} document(s) from {}",
+                                    path.display()
+                                );
+                            }
+                            // A listing failure is not a reason to refuse to
+                            // serve; the node continues with an empty store and
+                            // rebuilds from the mesh.
+                            Err(e) => eprintln!(
+                                "did-crdt: could not read snapshots from {}: {e}",
+                                path.display()
+                            ),
+                        }
+                        state.persistence = Some(Arc::new(store));
+                    }
+                    // Refuse to start rather than silently run ephemeral: an
+                    // operator who set STORAGE_PATH is asking for durability,
+                    // and quietly not providing it is the failure this whole
+                    // change exists to remove.
+                    Err(e) => {
+                        return Err(format!(
+                            "STORAGE_PATH {} could not be opened: {e}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                }
+            }
 
             // Build the DHT node (unless opted out).
             let dht: Option<Arc<DhtNode>> = if config.disable_dht_publish {
@@ -179,9 +273,14 @@ impl Server {
             };
 
             let topic = topic_for(b"did-crdt/v1");
-            let node =
-                LiveNode::bind(topic, state.docs.clone(), dht.clone(), config.replicate_all)
-                    .await?;
+            let node = LiveNode::bind(
+                topic,
+                state.docs.clone(),
+                dht.clone(),
+                config.replicate_all,
+                state.persistence.clone(),
+            )
+            .await?;
             if config.peers.is_empty() {
                 node.seed().await?;
             } else {
@@ -201,7 +300,10 @@ impl Server {
             eprintln!("did-crdt: iroh node id: {node_id}");
             let node_addr = node.node_addr().await.unwrap_or(iroh::net::NodeAddr {
                 node_id,
-                info: iroh::net::AddrInfo { relay_url: None, direct_addresses: Default::default() },
+                info: iroh::net::AddrInfo {
+                    relay_url: None,
+                    direct_addresses: Default::default(),
+                },
             });
             for socket in &node_addr.info.direct_addresses {
                 eprintln!("did-crdt: peer string: {node_id}@{socket}");
@@ -223,8 +325,9 @@ impl Server {
                 });
                 // Spawn the periodic refresh (trigger 3); it re-resolves the
                 // node address each cycle so address changes propagate.
-                let _refresh =
-                    d.clone().spawn_refresh_task(state.docs.clone(), node.endpoint());
+                let _refresh = d
+                    .clone()
+                    .spawn_refresh_task(state.docs.clone(), node.endpoint());
             }
 
             state.resolve_timeout = Duration::from_millis(config.resolve_timeout_ms);
@@ -246,7 +349,13 @@ impl Server {
         tracing_log(&config);
         eprintln!("READY http://{local_addr}");
 
-        axum::serve(listener, app).await?;
+        // Stop accepting on SIGTERM and let in-flight requests finish. This is
+        // what makes the durable store safe to restart under: the blobs store's
+        // background actor flushes when the last handle drops, which cannot
+        // happen if the process is killed while `serve` still owns the router.
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
         Ok(())
     }
 
@@ -265,6 +374,40 @@ impl Server {
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
+
+/// Resolve when the process is asked to stop.
+///
+/// Waits on SIGTERM (how container runtimes ask) and SIGINT (Ctrl-C). If the
+/// SIGTERM handler cannot be installed, this waits on Ctrl-C alone rather than
+/// returning immediately — resolving early would shut the server down the
+/// moment it started.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = ctrl_c => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(e) => {
+                eprintln!("did-crdt: cannot listen for SIGTERM ({e}); Ctrl-C only");
+                ctrl_c.await;
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    ctrl_c.await;
+
+    eprintln!("did-crdt: shutdown signal received, draining");
+}
 
 /// Parse a `"NodeId@ip:port"` string into an iroh [`NodeAddr`].
 ///
@@ -291,7 +434,11 @@ fn tracing_log(config: &ServerConfig) {
     eprintln!(
         "did-crdt service listening on {} (peers: {}, storage: {})",
         config.listen_addr,
-        if config.peers.is_empty() { "none".to_owned() } else { config.peers.join(", ") },
+        if config.peers.is_empty() {
+            "none".to_owned()
+        } else {
+            config.peers.join(", ")
+        },
         config
             .storage_path
             .as_deref()
@@ -315,6 +462,83 @@ mod tests {
         build_router(AppState::new())
     }
 
+    /// A browser verifier fetches DID documents cross-origin; every response —
+    /// hits and misses alike — must carry the CORS read header or the browser
+    /// discards the body and the caller sees only an opaque network error.
+    #[tokio::test]
+    async fn every_response_allows_cross_origin_reads() {
+        let app = make_app();
+        for uri in ["/health", "/did:crdt:absent"] {
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .header("origin", "https://chat.anuna.io")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|value| value.to_str().ok()),
+                Some("*"),
+                "{uri} must be readable cross-origin",
+            );
+        }
+    }
+
+    // ── Timeout defaults ──────────────────────────────────────────────────────
+
+    /// The deadline `did-crdt-service-v1`'s only defined client gives the whole
+    /// HTTP request: `selfsame-app-identity-net`'s `RESOLVER_DEADLINE`.
+    const SELFSAME_RESOLVER_DEADLINE_MS: u64 = 3_000;
+
+    /// A resolution slower than the caller's deadline is not a slow answer, it
+    /// is no answer — the caller has recorded a timeout and moved on. This is
+    /// asserted against the client's constant rather than against `1_500`, so
+    /// the test states the invariant instead of restating the default.
+    #[test]
+    fn cold_start_resolution_finishes_inside_the_clients_deadline() {
+        let config = ServerConfig::default();
+        assert!(
+            config.resolve_timeout_ms < SELFSAME_RESOLVER_DEADLINE_MS,
+            "resolve_timeout_ms {} must be under the client's {} ms deadline",
+            config.resolve_timeout_ms,
+            SELFSAME_RESOLVER_DEADLINE_MS,
+        );
+        // Room for connection setup, TLS and transfer: the client's deadline
+        // covers the round trip, and this service does not know the caller's
+        // RTT. Half the budget is the crude, defensible split.
+        assert!(
+            config.resolve_timeout_ms <= SELFSAME_RESOLVER_DEADLINE_MS / 2,
+            "resolve_timeout_ms {} leaves too little of the {} ms budget for the round trip",
+            config.resolve_timeout_ms,
+            SELFSAME_RESOLVER_DEADLINE_MS,
+        );
+    }
+
+    /// A sub-timeout longer than the total it sits inside can never fire, which
+    /// makes it a number that looks like a control and is not one.
+    #[test]
+    fn the_dht_sub_timeout_can_actually_fire() {
+        let config = ServerConfig::default();
+        assert!(
+            config.dht_lookup_timeout_ms < config.resolve_timeout_ms,
+            "dht_lookup_timeout_ms {} must be under resolve_timeout_ms {}",
+            config.dht_lookup_timeout_ms,
+            config.resolve_timeout_ms,
+        );
+    }
+
+    /// `AppState::new()` is used by callers that never build a `ServerConfig`,
+    /// so its default has to agree — they drifted apart before this test.
+    #[test]
+    fn the_two_defaults_agree() {
+        assert_eq!(
+            AppState::new().resolve_timeout,
+            Duration::from_millis(ServerConfig::default().resolve_timeout_ms),
+        );
+    }
+
     // ── GET /metrics ──────────────────────────────────────────────────────────
 
     #[tokio::test]
@@ -327,6 +551,76 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // ── GET /health ───────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn health_endpoint_reports_ok() {
+        use axum::body::to_bytes;
+
+        let app = make_app();
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/health")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["documents"], 0);
+        // AppState::new() carries no persistence handle.
+        assert_eq!(json["storage"], "ephemeral");
+    }
+
+    #[tokio::test]
+    async fn health_counts_documents() {
+        use axum::body::to_bytes;
+
+        let app = make_app();
+        // Create a DID, then confirm /health sees it.
+        let body = serde_json::json!({ "publicKeyMultibase": "zTestPublicKey" });
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/dids")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/health")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["documents"], 1);
+    }
+
+    /// `/health` is a static route and must not be swallowed by `/:did`, which
+    /// would otherwise match it and answer 400 for a malformed DID.
+    #[tokio::test]
+    async fn health_is_not_captured_by_the_did_route() {
+        let app = make_app();
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/health")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "/health must resolve to the health handler, not the DID resolver"
+        );
     }
 
     // ── POST /dids ────────────────────────────────────────────────────────────
@@ -365,16 +659,22 @@ mod tests {
 
     #[tokio::test]
     async fn create_resolve_submit_delta_round_trip() {
+        use crate::core::{
+            delta::{DeltaOp, SignedDelta, SigningKey},
+            hlc::HlcTimestamp,
+        };
         use axum::body::to_bytes;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use crate::core::{delta::{DeltaOp, SignedDelta, SigningKey}, hlc::HlcTimestamp};
 
         // Use a real Ed25519 keypair so verify_signature passes at the Tier 1
         // trust boundary.  The public key is encoded as multibase base64url
         // (`u` prefix, no padding) as required by the document model.
         let raw = [0xBBu8; 32];
         let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
-        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes()));
+        let pk_mb = format!(
+            "u{}",
+            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+        );
 
         let state = AppState::new();
         let app = build_router(state);
@@ -408,19 +708,24 @@ mod tests {
         //    so unsigned deltas on active documents are rejected with 403.
         let did = did_str.parse::<crate::core::did::Did>().unwrap();
         let node_id = crate::core::validate::node_id_from_pubkey(sk.verifying_key().as_bytes());
-        let ts = HlcTimestamp { wall_ms: 1_000, logical: 1, node_id };
+        let ts = HlcTimestamp {
+            wall_ms: 1_000,
+            logical: 1,
+            node_id,
+        };
         let signer = format!("{did}#key-0");
         let signing_key = SigningKey::Ed25519(sk);
         // Ground the delta on the document's current frontier (SPEC-036). Genesis
         // derivation is deterministic, so a client (here, the test) can recompute
         // the genesis hash from the public key. Exposing the live frontier via the
         // API is a follow-up (SPEC-036 §1a).
-        let (_ref_doc, genesis_delta) =
-            crate::core::document::Document::new(&pk_mb).unwrap();
+        let (_ref_doc, genesis_delta) = crate::core::document::Document::new(&pk_mb).unwrap();
         let parents = vec![genesis_delta.content_hash().unwrap()];
         let delta = SignedDelta::new_with_parents(
             did.clone(),
-            DeltaOp::RevokeCredential { credential_id: "cred-test".to_owned() },
+            DeltaOp::RevokeCredential {
+                credential_id: "cred-test".to_owned(),
+            },
             ts,
             parents,
             signer,
@@ -441,13 +746,19 @@ mod tests {
     #[tokio::test]
     async fn submit_delta_unsigned_rejected_on_active_document() {
         // FINDING-001: unsigned deltas on active documents must be rejected 403.
+        use crate::core::{
+            delta::{DeltaOp, SignedDelta},
+            hlc::HlcTimestamp,
+        };
         use axum::body::to_bytes;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use crate::core::{delta::{DeltaOp, SignedDelta}, hlc::HlcTimestamp};
 
         let raw = [0xCCu8; 32];
         let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
-        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes()));
+        let pk_mb = format!(
+            "u{}",
+            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+        );
 
         let state = AppState::new();
         let app = build_router(state);
@@ -468,11 +779,17 @@ mod tests {
 
         // Submit an unsigned delta — must be rejected.
         let did = did_str.parse::<crate::core::did::Did>().unwrap();
-        let ts = HlcTimestamp { wall_ms: 1_000, logical: 0, node_id: 1 };
+        let ts = HlcTimestamp {
+            wall_ms: 1_000,
+            logical: 0,
+            node_id: 1,
+        };
         let signer = format!("{did}#key-0");
         let delta = SignedDelta::unsigned(
             did.clone(),
-            DeltaOp::RevokeCredential { credential_id: "cred-evil".to_owned() },
+            DeltaOp::RevokeCredential {
+                credential_id: "cred-evil".to_owned(),
+            },
             ts,
             signer,
         );

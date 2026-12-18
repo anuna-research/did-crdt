@@ -42,7 +42,10 @@ async fn main() -> anyhow::Result<()> {
     println!("[1/6] Generating Ed25519 keypair …");
     let raw = [0x42u8; 32];
     let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
-    let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes()));
+    let pk_mb = format!(
+        "u{}",
+        Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+    );
     let (doc_template, genesis_delta) = Document::new(&pk_mb)?;
     let did = doc_template.did.clone();
     let did_str = did.to_string();
@@ -66,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
         addr_store.clone(),
         Duration::from_secs(5),
     ));
-    let node_a = LiveNode::bind(topic, docs_a.clone(), Some(dht_a.clone()), false).await?;
+    let node_a = LiveNode::bind(topic, docs_a.clone(), Some(dht_a.clone()), false, None).await?;
     let _task_a = node_a.spawn();
     node_a.seed().await?;
     let a_node_id = node_a.node_id();
@@ -76,12 +79,17 @@ async fn main() -> anyhow::Result<()> {
         docs: docs_a.clone(),
         live_node: Some(Arc::new(node_a)),
         dht: Some(dht_a),
+        persistence: None,
         metrics: Arc::new(Metrics::new()),
         resolve_timeout: Duration::from_secs(10),
     };
     let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr_a = listener_a.local_addr()?;
-    tokio::spawn(async move { axum::serve(listener_a, build_router(state_a)).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(listener_a, build_router(state_a))
+            .await
+            .unwrap()
+    });
     println!("      HTTP: http://{addr_a}\n");
 
     // ── [3/6] Node B ──────────────────────────────────────────────────────────
@@ -94,7 +102,7 @@ async fn main() -> anyhow::Result<()> {
         addr_store.clone(),
         Duration::from_secs(5),
     ));
-    let node_b = LiveNode::bind(topic, docs_b.clone(), Some(dht_b.clone()), false).await?;
+    let node_b = LiveNode::bind(topic, docs_b.clone(), Some(dht_b.clone()), false, None).await?;
     let _task_b = node_b.spawn();
     node_b.seed().await?;
     let b_node_id = node_b.node_id();
@@ -104,12 +112,17 @@ async fn main() -> anyhow::Result<()> {
         docs: docs_b.clone(),
         live_node: Some(Arc::new(node_b)),
         dht: Some(dht_b),
+        persistence: None,
         metrics: Arc::new(Metrics::new()),
         resolve_timeout: Duration::from_secs(15),
     };
     let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr_b = listener_b.local_addr()?;
-    tokio::spawn(async move { axum::serve(listener_b, build_router(state_b)).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(listener_b, build_router(state_b))
+            .await
+            .unwrap()
+    });
     println!("      HTTP: http://{addr_b}\n");
 
     // ── [4/6] Create DID on node A ────────────────────────────────────────────
@@ -137,12 +150,18 @@ async fn main() -> anyhow::Result<()> {
     // ── [5/6] Submit a signed delta to node A ────────────────────────────────
     println!("[5/6] Submitting signed delta to node A (revoking credential) …");
     let nid = node_id_from_pubkey(sk.verifying_key().as_bytes());
-    let ts = HlcTimestamp { wall_ms: 1_000, logical: 0, node_id: nid };
+    let ts = HlcTimestamp {
+        wall_ms: 1_000,
+        logical: 0,
+        node_id: nid,
+    };
     let signer_id = format!("{did}#key-0");
     let signing_key = SigningKey::Ed25519(sk);
     let delta = SignedDelta::new_with_parents(
         did.clone(),
-        DeltaOp::RevokeCredential { credential_id: "demo-credential-001".to_owned() },
+        DeltaOp::RevokeCredential {
+            credential_id: "demo-credential-001".to_owned(),
+        },
         ts,
         vec![genesis_hash],
         signer_id,
@@ -154,7 +173,11 @@ async fn main() -> anyhow::Result<()> {
         .json(&delta)
         .send()
         .await?;
-    assert_eq!(resp.status().as_u16(), 202, "delta must be accepted by node A");
+    assert_eq!(
+        resp.status().as_u16(),
+        202,
+        "delta must be accepted by node A"
+    );
 
     let after_a: Value = client
         .get(format!("http://{addr_a}/{did_str}"))
@@ -183,7 +206,10 @@ async fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     let deadline = start + Duration::from_secs(20);
     loop {
-        let resp = client.get(format!("http://{addr_b}/{did_str}")).send().await?;
+        let resp = client
+            .get(format!("http://{addr_b}/{did_str}"))
+            .send()
+            .await?;
         if resp.status().is_success() {
             let body: Value = resp.json().await?;
             if body["didDocumentMetadata"]["versionId"].as_str() == Some(&version_after) {
@@ -195,7 +221,10 @@ async fn main() -> anyhow::Result<()> {
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "node B did not converge within 20 s");
+        assert!(
+            Instant::now() < deadline,
+            "node B did not converge within 20 s"
+        );
         print!(".");
         std::io::stdout().flush()?;
         tokio::time::sleep(Duration::from_millis(100)).await;

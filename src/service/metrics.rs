@@ -8,10 +8,11 @@
 //! - `did_crdt_delta_rejections_total`      — counter, by reason
 //! - `did_crdt_peer_count`                  — gauge
 //! - `did_crdt_state_size_bytes`            — gauge, by did
+//! - `did_crdt_persist_failures_total`      — counter
 
 use prometheus::{
-    Encoder, HistogramOpts, HistogramVec, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
-    TextEncoder,
+    Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder,
 };
 
 /// All prometheus metrics exposed by the did-crdt service.
@@ -47,6 +48,13 @@ pub struct Metrics {
     /// Labels: `did` (truncated hash)
     pub state_size: IntGaugeVec,
 
+    /// Counter of snapshot writes to durable storage that failed.
+    ///
+    /// Persistence is best-effort — a failure does not fail the request — so
+    /// this counter is the only signal that a node believed to be durable is
+    /// not actually writing through. Alert on any sustained increase.
+    pub persist_failures: IntCounter,
+
     registry: Registry,
 }
 
@@ -65,7 +73,9 @@ impl Metrics {
             &["delta_field"],
         )
         .expect("convergence_latency metric must be valid");
-        registry.register(Box::new(convergence_latency.clone())).expect("register");
+        registry
+            .register(Box::new(convergence_latency.clone()))
+            .expect("register");
 
         // OBS-002 resolution latency
         let resolution_latency = HistogramVec::new(
@@ -77,29 +87,45 @@ impl Metrics {
             &["document_size_bucket"],
         )
         .expect("resolution_latency metric must be valid");
-        registry.register(Box::new(resolution_latency.clone())).expect("register");
+        registry
+            .register(Box::new(resolution_latency.clone()))
+            .expect("register");
 
         // OBS-003 deltas merged total
         let deltas_merged = IntCounterVec::new(
-            Opts::new("did_crdt_deltas_merged_total", "Total deltas merged, by outcome"),
+            Opts::new(
+                "did_crdt_deltas_merged_total",
+                "Total deltas merged, by outcome",
+            ),
             &["outcome"],
         )
         .expect("deltas_merged metric must be valid");
-        registry.register(Box::new(deltas_merged.clone())).expect("register");
+        registry
+            .register(Box::new(deltas_merged.clone()))
+            .expect("register");
 
         // OBS-004 delta rejections total
         let delta_rejections = IntCounterVec::new(
-            Opts::new("did_crdt_delta_rejections_total", "Total deltas rejected, by reason"),
+            Opts::new(
+                "did_crdt_delta_rejections_total",
+                "Total deltas rejected, by reason",
+            ),
             &["reason"],
         )
         .expect("delta_rejections metric must be valid");
-        registry.register(Box::new(delta_rejections.clone())).expect("register");
+        registry
+            .register(Box::new(delta_rejections.clone()))
+            .expect("register");
 
         // OBS-005 peer count
-        let peer_count =
-            IntGauge::new("did_crdt_peer_count", "Number of connected iroh-gossip peers")
-                .expect("peer_count metric must be valid");
-        registry.register(Box::new(peer_count.clone())).expect("register");
+        let peer_count = IntGauge::new(
+            "did_crdt_peer_count",
+            "Number of connected iroh-gossip peers",
+        )
+        .expect("peer_count metric must be valid");
+        registry
+            .register(Box::new(peer_count.clone()))
+            .expect("register");
 
         // OBS-006 state size bytes
         let state_size = IntGaugeVec::new(
@@ -110,7 +136,19 @@ impl Metrics {
             &["did"],
         )
         .expect("state_size metric must be valid");
-        registry.register(Box::new(state_size.clone())).expect("register");
+        registry
+            .register(Box::new(state_size.clone()))
+            .expect("register");
+
+        // Durable-write failures
+        let persist_failures = IntCounter::new(
+            "did_crdt_persist_failures_total",
+            "Total snapshot writes to durable storage that failed",
+        )
+        .expect("persist_failures metric must be valid");
+        registry
+            .register(Box::new(persist_failures.clone()))
+            .expect("register");
 
         Self {
             convergence_latency,
@@ -119,6 +157,7 @@ impl Metrics {
             delta_rejections,
             peer_count,
             state_size,
+            persist_failures,
             registry,
         }
     }
@@ -128,7 +167,9 @@ impl Metrics {
         let encoder = TextEncoder::new();
         let metric_families = self.registry.gather();
         let mut buf = Vec::new();
-        encoder.encode(&metric_families, &mut buf).unwrap_or_default();
+        encoder
+            .encode(&metric_families, &mut buf)
+            .unwrap_or_default();
         String::from_utf8(buf).unwrap_or_default()
     }
 
@@ -152,13 +193,20 @@ impl Metrics {
     /// Increment the accepted-delta counter and update the state-size gauge.
     pub fn record_delta_accepted(&self, did_truncated: &str, state_bytes: i64) {
         self.deltas_merged.with_label_values(&["accepted"]).inc();
-        self.state_size.with_label_values(&[did_truncated]).set(state_bytes);
+        self.state_size
+            .with_label_values(&[did_truncated])
+            .set(state_bytes);
     }
 
     /// Increment the rejected-delta counter for the given reason.
     pub fn record_delta_rejected(&self, reason: &str) {
         self.deltas_merged.with_label_values(&["rejected"]).inc();
         self.delta_rejections.with_label_values(&[reason]).inc();
+    }
+
+    /// Increment the durable-write failure counter.
+    pub fn record_persist_failure(&self) {
+        self.persist_failures.inc();
     }
 }
 
@@ -186,8 +234,8 @@ mod tests {
     #[test]
     fn obs_002_resolution_latency_observe_resolution() {
         let m = Metrics::new();
-        m.observe_resolution(0.001, 5);   // small
-        m.observe_resolution(0.002, 50);  // medium
+        m.observe_resolution(0.001, 5); // small
+        m.observe_resolution(0.002, 50); // medium
         m.observe_resolution(0.003, 200); // large
         let output = m.encode();
         assert!(output.contains("did_crdt_resolution_latency_seconds"));

@@ -78,6 +78,15 @@ fn all_operations_survive_replay_without_trusted_snapshots() {
         &mut gate,
     )
     .unwrap();
+    d.issue(
+        DeltaOp::SetAlsoKnownAs {
+            uris: vec!["https://example.org/bob".into()],
+        },
+        4,
+        &bob(),
+        &mut gate,
+    )
+    .unwrap();
     d.issue(write(42), 4, &bob(), &mut gate).unwrap();
     d.issue(
         DeltaOp::AddServiceEndpoint {
@@ -115,6 +124,7 @@ fn all_operations_survive_replay_without_trusted_snapshots() {
     assert_eq!(peer.controller().unwrap(), Some(b.as_str()));
     assert!(peer.is_revoked("vc").unwrap());
     let doc = peer.resolve().unwrap().did_document.unwrap();
+    assert_eq!(doc.also_known_as, ["https://example.org/bob"]);
     assert_eq!(doc.verification_method.len(), 1);
     assert_eq!(doc.extra["score"], 42);
     assert!(doc.service.is_empty());

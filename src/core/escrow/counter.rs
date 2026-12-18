@@ -104,6 +104,7 @@ impl Counter {
             | DeltaOp::RevokeVerificationMethod { .. } => "close",
             DeltaOp::AddServiceEndpoint { .. }
             | DeltaOp::RemoveServiceEndpoint { .. }
+            | DeltaOp::SetAlsoKnownAs { .. }
             | DeltaOp::SetDocumentData { .. }
             | DeltaOp::RevokeCredential { .. } => "write",
         };

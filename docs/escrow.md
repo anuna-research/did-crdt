@@ -61,7 +61,7 @@ also use secp256k1 with `suite_type` set to `EcdsaSecp256k1Signature2019`.
 | Genesis | A signed Ed25519 root opens a thread with one right. The DID seed commits to the profile version and canonical dialect hash. |
 | Add or revoke a verification method | Spend the old right with `close`. Open a new thread keyed by the signed change's hash with the updated cast. The same controller starts with one right. Other accounts start at zero. Retired identifiers and key material cannot be reused. |
 | Rotate | Transfer one right to a different registered account with `handover`. Rotation sequence numbers must increase. |
-| Update data, add/remove services or revoke a credential | Admit a `write` only if the signer owns the right at the signed parents. The balance stays unchanged. |
+| Update data or aliases, add/remove services or revoke a credential | Admit a `write` only if the signer owns the right at the signed parents. The balance stays unchanged. |
 | Deactivate | Spend the right with `close` and leave the instance closed permanently. |
 
 The host authenticates signed JSON deltas and reconstructs CBCL acts

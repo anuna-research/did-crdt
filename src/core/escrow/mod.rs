@@ -50,6 +50,7 @@ impl Control {
         let mut next = match &delta.op {
             DeltaOp::AddServiceEndpoint { .. }
             | DeltaOp::RemoveServiceEndpoint { .. }
+            | DeltaOp::SetAlsoKnownAs { .. }
             | DeltaOp::SetDocumentData { .. }
             | DeltaOp::RevokeCredential { .. } => return Ok((plan, None)),
             _ => self.clone(),
@@ -339,6 +340,7 @@ impl EscrowDocument {
                 key.as_str(),
                 "@context"
                     | "id"
+                    | "alsoKnownAs"
                     | "controller"
                     | "verificationMethod"
                     | "authentication"
@@ -394,6 +396,7 @@ impl EscrowDocument {
                         DeltaOp::SetDocumentData { key: a, value: x },
                         DeltaOp::SetDocumentData { key: b, value: y },
                     ) => a == b && x != y,
+                    (DeltaOp::SetAlsoKnownAs { .. }, DeltaOp::SetAlsoKnownAs { .. }) => true,
                     (DeltaOp::AddServiceEndpoint { .. }, DeltaOp::AddServiceEndpoint { .. }) => {
                         true
                     }

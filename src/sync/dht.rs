@@ -133,7 +133,9 @@ impl PkarrBackend {
 
 // ── DhtNode ───────────────────────────────────────────────────────────────────
 
-type AddressStore = Arc<Mutex<HashMap<[u8; 32], NodeAddr>>>;
+/// Secondary address store used only by in-process test mode, so the field
+/// that holds it states a type rather than a nest of four.
+type AddrStore = Arc<Mutex<HashMap<[u8; 32], NodeAddr>>>;
 
 /// DHT peer discovery node (CON-006).
 ///
@@ -149,7 +151,7 @@ pub struct DhtNode {
     /// Keyed by `derive_keypair(did).public_key().to_bytes()`.
     /// When set, `publish` writes the full `NodeAddr` here and `lookup` returns
     /// it so in-process tests get direct socket addresses without a relay.
-    addr_store: Option<AddressStore>,
+    addr_store: Option<AddrStore>,
     /// Last successful publication per DID, for trigger-1 deduplication
     /// (CON-006 §publication). The refresh task bypasses this.
     published: Mutex<HashMap<Did, (std::time::Instant, NodeAddr)>>,
@@ -178,7 +180,7 @@ impl DhtNode {
     /// node B can retrieve node A's direct socket address after it publishes.
     pub fn new_in_process(
         store: Arc<Mutex<HashMap<[u8; 32], SignedPacket>>>,
-        addr_store: AddressStore,
+        addr_store: Arc<Mutex<HashMap<[u8; 32], NodeAddr>>>,
         lookup_timeout: Duration,
     ) -> Self {
         Self {
@@ -225,8 +227,11 @@ impl DhtNode {
         // authenticates the NodeId, so a forged hint only wastes a connection
         // attempt. Strings must outlive `txt` (borrowed, not owned by TXT).
         let nid_string = format!("nid={node_id}");
-        let relay_string: Option<String> =
-            node_addr.info.relay_url.as_ref().map(|u| format!("relay={u}"));
+        let relay_string: Option<String> = node_addr
+            .info
+            .relay_url
+            .as_ref()
+            .map(|u| format!("relay={u}"));
         let addrs_string: Option<String> = if node_addr.info.direct_addresses.is_empty() {
             None
         } else {
@@ -329,7 +334,10 @@ impl DhtNode {
                                 .unwrap_or_default();
                             NodeAddr {
                                 node_id,
-                                info: iroh::net::AddrInfo { relay_url, direct_addresses },
+                                info: iroh::net::AddrInfo {
+                                    relay_url,
+                                    direct_addresses,
+                                },
                             }
                         };
                         addrs.push(addr);
@@ -380,7 +388,10 @@ mod tests {
     use crate::core::{delta::DeltaOp, document::Document};
     use crate::sync::gossip::genesis_bootstrap;
 
-    fn make_dht() -> (DhtNode, Arc<Mutex<HashMap<[u8; 32], SignedPacket>>>) {
+    /// The in-process packet store a test DHT node publishes into.
+    type PacketStore = Arc<Mutex<HashMap<[u8; 32], SignedPacket>>>;
+
+    fn make_dht() -> (DhtNode, PacketStore) {
         let store = Arc::new(Mutex::new(HashMap::new()));
         let addr_store = Arc::new(Mutex::new(HashMap::new()));
         let node = DhtNode::new_in_process(store.clone(), addr_store, Duration::from_secs(5));
@@ -391,8 +402,10 @@ mod tests {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
         use ed25519_dalek::SigningKey;
         let dk = SigningKey::from_bytes(&[42u8; 32]);
-        let pk_mb =
-            format!("u{}", Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes()));
+        let pk_mb = format!(
+            "u{}",
+            Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes())
+        );
         let (doc, _) = Document::new(&pk_mb).expect("new() must succeed");
         let did = doc.did.clone();
         (doc, did)
@@ -421,14 +434,22 @@ mod tests {
         let node_id = sk.public();
         let node_addr = iroh::net::NodeAddr {
             node_id,
-            info: iroh::net::AddrInfo { relay_url: None, direct_addresses: Default::default() },
+            info: iroh::net::AddrInfo {
+                relay_url: None,
+                direct_addresses: Default::default(),
+            },
         };
 
-        dht.publish(&did, &node_addr).await.expect("publish must succeed");
+        dht.publish(&did, &node_addr)
+            .await
+            .expect("publish must succeed");
 
         let addrs = dht.lookup(&did).await.expect("lookup must succeed");
         assert!(!addrs.is_empty(), "lookup should return at least one addr");
-        assert_eq!(addrs[0].node_id, node_id, "returned NodeId must match the publishing node");
+        assert_eq!(
+            addrs[0].node_id, node_id,
+            "returned NodeId must match the publishing node"
+        );
     }
 
     #[tokio::test]
@@ -447,7 +468,10 @@ mod tests {
         let node_id = sk.public();
         let node_addr = iroh::net::NodeAddr {
             node_id,
-            info: iroh::net::AddrInfo { relay_url: None, direct_addresses: Default::default() },
+            info: iroh::net::AddrInfo {
+                relay_url: None,
+                direct_addresses: Default::default(),
+            },
         };
 
         dht.publish(&did, &node_addr).await.unwrap();
@@ -461,8 +485,15 @@ mod tests {
         assert!(!records.is_empty());
         if let RData::TXT(ref txt) = records[0].rdata {
             let attrs = txt.attributes();
-            assert_eq!(attrs.get("v").and_then(|v| v.as_deref()), Some("1"), "v must be 1");
-            let nid_str = attrs.get("nid").and_then(|v| v.as_deref()).expect("nid must be present");
+            assert_eq!(
+                attrs.get("v").and_then(|v| v.as_deref()),
+                Some("1"),
+                "v must be 1"
+            );
+            let nid_str = attrs
+                .get("nid")
+                .and_then(|v| v.as_deref())
+                .expect("nid must be present");
             let parsed: NodeId = nid_str.parse().expect("nid must be a valid NodeId");
             assert_eq!(parsed, node_id);
         } else {
@@ -490,10 +521,12 @@ mod tests {
         let node_id = sk.public();
         let relay_url: iroh::net::relay::RelayUrl =
             "https://relay.example".parse().expect("valid relay url");
-        let direct: std::collections::BTreeSet<std::net::SocketAddr> =
-            ["10.0.0.1:4433".parse().unwrap(), "[2001:db8::1]:4433".parse().unwrap()]
-                .into_iter()
-                .collect();
+        let direct: std::collections::BTreeSet<std::net::SocketAddr> = [
+            "10.0.0.1:4433".parse().unwrap(),
+            "[2001:db8::1]:4433".parse().unwrap(),
+        ]
+        .into_iter()
+        .collect();
         let node_addr = iroh::net::NodeAddr {
             node_id,
             info: iroh::net::AddrInfo {
@@ -502,7 +535,9 @@ mod tests {
             },
         };
 
-        dht.publish(&did, &node_addr).await.expect("publish must succeed");
+        dht.publish(&did, &node_addr)
+            .await
+            .expect("publish must succeed");
         let addrs = dht.lookup(&did).await.expect("lookup must succeed");
 
         assert_eq!(addrs.len(), 1);
@@ -536,7 +571,10 @@ mod tests {
             },
         };
 
-        assert!(dht.publish(&did, &mk_addr(1111)).await.unwrap(), "first publish goes out");
+        assert!(
+            dht.publish(&did, &mk_addr(1111)).await.unwrap(),
+            "first publish goes out"
+        );
         assert!(
             !dht.publish(&did, &mk_addr(1111)).await.unwrap(),
             "unchanged repeat within the window is deduplicated"
@@ -555,11 +593,19 @@ mod tests {
         let dk = DalekKey::from_bytes(&[42u8; 32]);
         let sk = SigningKey::Ed25519(dk);
         let signer = doc.verification_methods.entries()[0].id.clone();
-        let genesis_hash = doc.export_bundle().unwrap().deltas[0].content_hash().unwrap();
+        let genesis_hash = doc.export_bundle().unwrap().deltas[0]
+            .content_hash()
+            .unwrap();
         crate::core::delta::SignedDelta::new_with_parents(
             doc.did.clone(),
-            DeltaOp::RevokeCredential { credential_id: "cred-1".to_owned() },
-            crate::core::hlc::HlcTimestamp { wall_ms: 100, logical: 0, node_id: 1 },
+            DeltaOp::RevokeCredential {
+                credential_id: "cred-1".to_owned(),
+            },
+            crate::core::hlc::HlcTimestamp {
+                wall_ms: 100,
+                logical: 0,
+                node_id: 1,
+            },
             vec![genesis_hash],
             signer,
             &sk,
@@ -576,7 +622,10 @@ mod tests {
         let mut docs = std::collections::HashMap::new();
 
         let result = genesis_bootstrap(&mut docs, &did, vec![delta]);
-        assert!(matches!(result, Err(BootstrapError::PartialHistory)), "{result:?}");
+        assert!(
+            matches!(result, Err(BootstrapError::PartialHistory)),
+            "{result:?}"
+        );
         assert!(docs.is_empty(), "DocStore must remain unchanged on failure");
     }
 
@@ -595,7 +644,10 @@ mod tests {
 
         // Create a second "genesis": AddVerificationMethod with a different key
         let dk2 = DalekKey::from_bytes(&[99u8; 32]);
-        let pk2 = format!("u{}", Base64UrlUnpadded::encode_string(dk2.verifying_key().as_bytes()));
+        let pk2 = format!(
+            "u{}",
+            Base64UrlUnpadded::encode_string(dk2.verifying_key().as_bytes())
+        );
         let sk2 = SigningKey::Ed25519(dk2);
         let genesis2 = SignedDelta::new_with_parents(
             did.clone(),
@@ -605,7 +657,11 @@ mod tests {
                 suite_type: Default::default(),
                 relationships: crate::core::delta::default_relationships(),
             },
-            crate::core::hlc::HlcTimestamp { wall_ms: 1, logical: 0, node_id: 2 },
+            crate::core::hlc::HlcTimestamp {
+                wall_ms: 1,
+                logical: 0,
+                node_id: 2,
+            },
             vec![], // empty parents — second "genesis"
             format!("{did}#key-99"),
             &sk2,
@@ -614,7 +670,10 @@ mod tests {
 
         let mut docs = std::collections::HashMap::new();
         let result = genesis_bootstrap(&mut docs, &did, vec![genesis1, genesis2]);
-        assert!(matches!(result, Err(BootstrapError::BootstrapFailed(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(BootstrapError::BootstrapFailed(_))),
+            "{result:?}"
+        );
         assert!(docs.is_empty());
     }
 
@@ -630,7 +689,10 @@ mod tests {
 
         // Build a genesis-like delta for `did` but with an unrelated key.
         let dk2 = DalekKey::from_bytes(&[77u8; 32]);
-        let pk2 = format!("u{}", Base64UrlUnpadded::encode_string(dk2.verifying_key().as_bytes()));
+        let pk2 = format!(
+            "u{}",
+            Base64UrlUnpadded::encode_string(dk2.verifying_key().as_bytes())
+        );
         let sk2 = SigningKey::Ed25519(dk2);
         let fake_genesis = SignedDelta::new_with_parents(
             did.clone(),
@@ -640,7 +702,11 @@ mod tests {
                 suite_type: Default::default(),
                 relationships: crate::core::delta::default_relationships(),
             },
-            crate::core::hlc::HlcTimestamp { wall_ms: 0, logical: 0, node_id: 0 },
+            crate::core::hlc::HlcTimestamp {
+                wall_ms: 0,
+                logical: 0,
+                node_id: 0,
+            },
             vec![], // empty parents
             format!("{did}#key-0"),
             &sk2,
@@ -649,7 +715,10 @@ mod tests {
 
         let mut docs = std::collections::HashMap::new();
         let result = genesis_bootstrap(&mut docs, &did, vec![fake_genesis]);
-        assert!(matches!(result, Err(BootstrapError::BootstrapFailed(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(BootstrapError::BootstrapFailed(_))),
+            "{result:?}"
+        );
         assert!(docs.is_empty());
     }
 
@@ -670,8 +739,10 @@ mod tests {
 
         // Same key as make_doc, so check (a) (DID ← key) passes…
         let dk = DalekKey::from_bytes(&[42u8; 32]);
-        let pk_mb =
-            format!("u{}", Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes()));
+        let pk_mb = format!(
+            "u{}",
+            Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes())
+        );
         let sk = SigningKey::Ed25519(dk);
         // …but the timestamp is not the canonical all-zero genesis timestamp,
         // so the received genesis hash differs from the reconstructed one.
@@ -683,7 +754,11 @@ mod tests {
                 suite_type: Default::default(),
                 relationships: crate::core::delta::default_relationships(),
             },
-            crate::core::hlc::HlcTimestamp { wall_ms: 5, logical: 0, node_id: 0 },
+            crate::core::hlc::HlcTimestamp {
+                wall_ms: 5,
+                logical: 0,
+                node_id: 0,
+            },
             vec![], // empty parents — claims to be genesis
             format!("{did}#key-0"),
             &sk,
@@ -692,7 +767,10 @@ mod tests {
 
         let mut docs = std::collections::HashMap::new();
         let result = genesis_bootstrap(&mut docs, &did, vec![tampered]);
-        assert!(matches!(result, Err(BootstrapError::BootstrapFailed(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(BootstrapError::BootstrapFailed(_))),
+            "{result:?}"
+        );
         assert!(docs.is_empty(), "DocStore must remain unchanged on failure");
     }
 
@@ -710,7 +788,11 @@ mod tests {
         let bad_genesis = SignedDelta::new_with_parents(
             did.clone(),
             DeltaOp::Deactivate, // wrong op type for genesis
-            crate::core::hlc::HlcTimestamp { wall_ms: 0, logical: 0, node_id: 0 },
+            crate::core::hlc::HlcTimestamp {
+                wall_ms: 0,
+                logical: 0,
+                node_id: 0,
+            },
             vec![], // empty parents
             format!("{did}#key-0"),
             &sk,
@@ -719,7 +801,10 @@ mod tests {
 
         let mut docs = std::collections::HashMap::new();
         let result = genesis_bootstrap(&mut docs, &did, vec![bad_genesis]);
-        assert!(matches!(result, Err(BootstrapError::BootstrapFailed(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(BootstrapError::BootstrapFailed(_))),
+            "{result:?}"
+        );
         assert!(docs.is_empty());
     }
 }
