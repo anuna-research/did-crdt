@@ -505,6 +505,7 @@ mod tests {
         document::Document,
         hlc::HlcTimestamp,
     };
+    use ml_dsa::Keypair;
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
@@ -525,7 +526,8 @@ mod tests {
         node_id_from_pubkey(
             PqKey::from_seed((&GOSSIP_SEED).into())
                 .verifying_key()
-                .as_bytes(),
+                .encode()
+                .as_slice(),
         )
     }
 
@@ -535,7 +537,8 @@ mod tests {
             Base64UrlUnpadded::encode_string(
                 PqKey::from_seed((&GOSSIP_SEED).into())
                     .verifying_key()
-                    .as_bytes()
+                    .encode()
+                    .as_slice()
             )
         );
         let (doc, _) = Document::new(&pk_mb).expect("new() must succeed");

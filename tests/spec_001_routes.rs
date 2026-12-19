@@ -28,7 +28,7 @@ fn router() -> axum::Router {
 }
 
 fn slot(fill: char) -> String {
-    std::iter::repeat(fill).take(26).collect()
+    std::iter::repeat_n(fill, 26).collect()
 }
 
 async fn put_slot(router: &axum::Router, slot: &str, body: &[u8]) -> StatusCode {
