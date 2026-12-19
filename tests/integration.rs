@@ -571,11 +571,8 @@ mod http_api {
         let base = format!("http://{addr}");
         let client = reqwest::Client::new();
 
-        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[0xC1u8; 32]).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-        );
+        let sk = did_crdt::mldsa::SigningKey::from_seed(&[0xC1u8; 32]);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
         let body: serde_json::Value = client
             .post(format!("{base}/dids"))
             .json(&serde_json::json!({ "publicKeyMultibase": pk_mb }))
@@ -658,11 +655,8 @@ mod http_api {
         // passes.  The public key must be encoded as multibase base64url
         // (`u` prefix, no padding) as required by the document model.
         let raw = [0xDDu8; 32];
-        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-        );
+        let sk = did_crdt::mldsa::SigningKey::from_seed(&raw);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
 
         // ── Step 2: POST /dids ────────────────────────────────────────────────
         let resp = client
@@ -709,9 +703,7 @@ mod http_api {
         // The handler enforces verify_signature at the Tier 1 trust boundary,
         // so unsigned deltas on active documents are rejected with 403.
         let did: did_crdt::core::did::Did = did_str.parse().expect("parse DID");
-        let node_id = did_crdt::core::validate::node_id_from_pubkey(
-            &ml_dsa::Keypair::verifying_key(&sk).encode(),
-        );
+        let node_id = did_crdt::core::validate::node_id_from_pubkey(&sk.public_key());
         let ts = HlcTimestamp {
             wall_ms: 1_000,
             logical: 0,
@@ -1007,11 +999,8 @@ mod cold_start_convergence {
         // This triggers DHT publish — storing both the pkarr record and the
         // full NodeAddr (with direct socket addresses) in the shared stubs.
         let raw = [0xE3u8; 32];
-        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-        );
+        let sk = did_crdt::mldsa::SigningKey::from_seed(&raw);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
 
         let client = reqwest::Client::new();
         let resp = client
@@ -1119,12 +1108,9 @@ mod live_two_node {
     async fn delta_on_a_propagates_to_b() {
         // ── Shared keypair and DID ────────────────────────────────────────────
         let raw = [0xA7u8; 32];
-        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-        );
-        let nid = node_id_from_pubkey(&ml_dsa::Keypair::verifying_key(&sk).encode());
+        let sk = did_crdt::mldsa::SigningKey::from_seed(&raw);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
+        let nid = node_id_from_pubkey(&sk.public_key());
         let (doc_a, genesis_delta) = Document::new(&pk_mb).expect("create DID");
         let did = doc_a.did.clone();
         let did_str = did.to_string();

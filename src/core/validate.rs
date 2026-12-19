@@ -22,7 +22,6 @@
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use k256::ecdsa::signature::Verifier as _;
-use ml_dsa::Verifier as _;
 
 #[cfg(test)]
 use crate::core::delta::default_relationships;
@@ -189,13 +188,13 @@ pub fn verify_signature(delta: &SignedDelta, doc: &Document) -> Result<()> {
     // Verify using the suite declared in the proof.
     match &delta.proof.suite {
         SuiteType::MlDsa87 => {
-            let key =
-                ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(key_bytes.as_slice())
-                    .map_err(|_| Error::InvalidSignature)?;
-            let vk = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&key);
-            let sig = ml_dsa::Signature::<ml_dsa::MlDsa87>::try_from(sig_bytes.as_slice())
+            let key = key_bytes
+                .as_slice()
+                .try_into()
                 .map_err(|_| Error::InvalidSignature)?;
-            vk.verify(&input, &sig).map_err(|_| Error::InvalidSignature)
+            crate::mldsa::verify(key, &input, &sig_bytes)
+                .then_some(())
+                .ok_or(Error::InvalidSignature)
         }
         SuiteType::EcdsaSecp256k1Signature2019 => {
             let vk = k256::ecdsa::VerifyingKey::from_sec1_bytes(&key_bytes)
@@ -318,21 +317,18 @@ mod tests {
 
     // ── helper: build a Document whose genesis key is a real ML-DSA-87 key ──────
 
-    fn mldsa87_doc() -> (Document, ml_dsa::SigningKey<ml_dsa::MlDsa87>, String) {
+    fn mldsa87_doc() -> (Document, crate::mldsa::SigningKey, String) {
         let raw = [0x42u8; 32];
-        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-        );
+        let sk = crate::mldsa::SigningKey::from_seed(&raw);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
         let (doc, _) = Document::new(&pk_mb).unwrap();
         let key_id = doc.verification_methods.entries()[0].id.clone();
         (doc, sk, key_id)
     }
 
     /// Derive the correct node_id for an ML-DSA-87 signing key.
-    fn mldsa87_node_id(sk: &ml_dsa::SigningKey<ml_dsa::MlDsa87>) -> u64 {
-        node_id_from_pubkey(&ml_dsa::Keypair::verifying_key(sk).encode())
+    fn mldsa87_node_id(sk: &crate::mldsa::SigningKey) -> u64 {
+        node_id_from_pubkey(&sk.public_key())
     }
 
     /// Derive the correct node_id for a secp256k1 signing key.
@@ -546,7 +542,7 @@ mod tests {
     fn verify_wrong_key_fails() {
         let (doc, _sk, key_id) = mldsa87_doc();
         // Sign with a *different* ML-DSA-87 key but claim the document's key_id.
-        let different_sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[0x99u8; 32]).into());
+        let different_sk = crate::mldsa::SigningKey::from_seed(&[0x99u8; 32]);
         let nid = mldsa87_node_id(&different_sk);
         let signing_key = SigningKey::MlDsa87(different_sk);
         let delta = SignedDelta::new_genesis(
@@ -580,10 +576,10 @@ mod tests {
     fn authorisation_did_mismatch_rejected() {
         let (doc, _, key_id) = mldsa87_doc();
         // Create a second document with a *different* key so its DID differs.
-        let other_sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[0x77u8; 32]).into());
+        let other_sk = crate::mldsa::SigningKey::from_seed(&[0x77u8; 32]);
         let other_pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&other_sk).encode())
+            Base64UrlUnpadded::encode_string(&other_sk.public_key())
         );
         let (other, _) = Document::new(&other_pk_mb).unwrap();
         // Delta targets `other.did` — must be rejected by `doc`.

@@ -161,8 +161,8 @@ pub enum DeltaOp {
 /// secure key storage and zeroisation; this type does not implement `Clone`
 /// to reduce accidental key copies.
 pub enum SigningKey {
-    /// ML-DSA-87 private key (via `ml-dsa`).
-    MlDsa87(ml_dsa::SigningKey<ml_dsa::MlDsa87>),
+    /// ML-DSA-87 private key.
+    MlDsa87(crate::mldsa::SigningKey),
     /// secp256k1 ECDSA private key (via `k256`).
     Secp256k1(k256::ecdsa::SigningKey),
 }
@@ -279,9 +279,8 @@ impl SignedDelta {
 
         let (suite, proof_value) = match signing_key {
             SigningKey::MlDsa87(sk) => {
-                use ml_dsa::Signer as _;
-                let sig: ml_dsa::Signature<ml_dsa::MlDsa87> = sk.sign(&input);
-                let encoded = format!("u{}", Base64UrlUnpadded::encode_string(&sig.encode()));
+                let sig = crate::mldsa::sign(sk, &input);
+                let encoded = format!("u{}", Base64UrlUnpadded::encode_string(&sig));
                 (SuiteType::MlDsa87, encoded)
             }
             SigningKey::Secp256k1(sk) => {
@@ -647,8 +646,8 @@ mod tests {
 
     #[test]
     fn new_with_parents_canonicalises_parent_set() {
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
-        let sk = SigningKey::MlDsa87(PqKey::from_seed((&[7u8; 32]).into()));
+        type PqKey = crate::mldsa::SigningKey;
+        let sk = SigningKey::MlDsa87(PqKey::from_seed(&[7u8; 32]));
         let did: Did = format!("did:crdt:{}", "a".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
             wall_ms: 1,
@@ -678,8 +677,8 @@ mod tests {
 
     #[test]
     fn signing_input_covers_parents() {
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
-        let sk = SigningKey::MlDsa87(PqKey::from_seed((&[8u8; 32]).into()));
+        type PqKey = crate::mldsa::SigningKey;
+        let sk = SigningKey::MlDsa87(PqKey::from_seed(&[8u8; 32]));
         let did: Did = format!("did:crdt:{}", "b".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
             wall_ms: 1,
@@ -718,9 +717,9 @@ mod tests {
 
     #[test]
     fn mldsa87_sign_and_proof_structure() {
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type PqKey = crate::mldsa::SigningKey;
         let raw = [1u8; 32];
-        let sk = PqKey::from_seed((&raw).into());
+        let sk = PqKey::from_seed(&raw);
         let signing_key = SigningKey::MlDsa87(sk);
 
         let did: Did = format!("did:crdt:{}", "d".repeat(64)).parse().unwrap();
@@ -750,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn mldsa87_signing_is_deterministic() {
+    fn mldsa87_repeated_signatures_verify_and_preserve_content_identity() {
         let did: Did = format!("did:crdt:{}", "e".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
             wall_ms: 1_000,
@@ -759,16 +758,24 @@ mod tests {
         };
         let vm = format!("{}#key-0", did);
 
-        // ML-DSA-87 is deterministic — same key + same message → same signature.
+        // AWS-LC randomizes signatures. The signed payload identifies the delta.
+        let sk = crate::mldsa::SigningKey::from_seed(&[2u8; 32]);
+        let public = sk.public_key();
+        let key = SigningKey::MlDsa87(sk);
         let make = || {
-            let sk2 = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[2u8; 32]).into());
-            let key = SigningKey::MlDsa87(sk2);
             SignedDelta::new_genesis(did.clone(), DeltaOp::Deactivate, ts, vm.clone(), &key)
                 .unwrap()
-                .proof
-                .proof_value
         };
-        assert_eq!(make(), make());
+        let first = make();
+        let second = make();
+        assert_eq!(first.content_hash().unwrap(), second.content_hash().unwrap());
+        let input = first.signing_input().unwrap();
+        for delta in [first, second] {
+            let proof = delta.proof.proof_value.strip_prefix('u').unwrap();
+            let signature = Base64UrlUnpadded::decode_vec(proof).unwrap();
+            assert!(crate::mldsa::verify(&public, &input, &signature));
+            assert!(!crate::mldsa::verify(&public, b"changed", &signature));
+        }
     }
 
     // ── SignedDelta::new with secp256k1 ───────────────────────────────────────

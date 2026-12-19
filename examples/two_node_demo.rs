@@ -41,11 +41,8 @@ async fn main() -> anyhow::Result<()> {
     // ── [1/6] Keypair + DID ───────────────────────────────────────────────────
     println!("[1/6] Generating ML-DSA-87 keypair …");
     let raw = [0x42u8; 32];
-    let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
-    let pk_mb = format!(
-        "u{}",
-        Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-    );
+    let sk = did_crdt::mldsa::SigningKey::from_seed(&raw);
+    let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
     let (doc_template, genesis_delta) = Document::new(&pk_mb)?;
     let did = doc_template.did.clone();
     let did_str = did.to_string();
@@ -149,7 +146,7 @@ async fn main() -> anyhow::Result<()> {
 
     // ── [5/6] Submit a signed delta to node A ────────────────────────────────
     println!("[5/6] Submitting signed delta to node A (revoking credential) …");
-    let nid = node_id_from_pubkey(&ml_dsa::Keypair::verifying_key(&sk).encode());
+    let nid = node_id_from_pubkey(&sk.public_key());
     let ts = HlcTimestamp {
         wall_ms: 1_000,
         logical: 0,

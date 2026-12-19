@@ -1374,7 +1374,7 @@ mod tests {
     #[test]
     fn document_dag_frontier_advances_with_parents() {
         use crate::core::delta::SigningKey;
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type PqKey = crate::mldsa::SigningKey;
 
         let (mut doc, genesis) = make_doc();
         // Genesis is the sole frontier member after creation.
@@ -1384,7 +1384,7 @@ mod tests {
         // A delta committing to the current frontier (proper DAG usage, REQ-361)
         // advances the frontier: the child replaces its parent.
         let signer = doc.verification_methods.entries()[0].id.clone();
-        let key = SigningKey::MlDsa87(PqKey::from_seed((&[9u8; 32]).into()));
+        let key = SigningKey::MlDsa87(PqKey::from_seed(&[9u8; 32]));
         let ts = HlcTimestamp {
             wall_ms: 2_000,
             logical: 0,
@@ -2056,11 +2056,8 @@ mod tests {
     /// exactly the property a replay-based verifier depends on.
     fn signed_doc() -> (Document, crate::core::delta::SigningKey, String) {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[0x42u8; 32]).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-        );
+        let sk = crate::mldsa::SigningKey::from_seed(&[0x42u8; 32]);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
         let (doc, _) = Document::new(&pk_mb).unwrap();
         let key_id = doc.verification_methods.entries()[0].id.clone();
         (doc, crate::core::delta::SigningKey::MlDsa87(sk), key_id)
@@ -2069,9 +2066,7 @@ mod tests {
     fn node_id_of(key: &crate::core::delta::SigningKey) -> u64 {
         match key {
             crate::core::delta::SigningKey::MlDsa87(sk) => {
-                crate::core::validate::node_id_from_pubkey(
-                    &ml_dsa::Keypair::verifying_key(sk).encode(),
-                )
+                crate::core::validate::node_id_from_pubkey(&sk.public_key())
             }
             _ => unreachable!("tests use ML-DSA-87"),
         }
@@ -3211,12 +3206,9 @@ mod tests {
 
         /// A receiver/sender document whose genesis key is a real ML-DSA-87 key.
         fn signed_doc() -> (Document, SigningKey, String, u64) {
-            let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&OWNER_SEED).into());
-            let nid = node_id_from_pubkey(&ml_dsa::Keypair::verifying_key(&sk).encode());
-            let pk_mb = format!(
-                "u{}",
-                Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
-            );
+            let sk = crate::mldsa::SigningKey::from_seed(&OWNER_SEED);
+            let nid = node_id_from_pubkey(&sk.public_key());
+            let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
             let (doc, _) = Document::new(&pk_mb).unwrap();
             let key_id = doc.verification_methods.entries()[0].id.clone();
             (doc, SigningKey::MlDsa87(sk), key_id, nid)
@@ -3293,9 +3285,7 @@ mod tests {
             // A delta claiming the real authorised key id but signed by a key the
             // document never authorised. node_id is the real one, so it is the
             // *signature* check (not node binding) that must reject it.
-            let attacker = SigningKey::MlDsa87(ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(
-                (&ATTACKER_SEED).into(),
-            ));
+            let attacker = SigningKey::MlDsa87(crate::mldsa::SigningKey::from_seed(&ATTACKER_SEED));
             let forged = SignedDelta::new_with_parents(
                 sender.did.clone(),
                 svc(&sender, 99),
@@ -3401,9 +3391,7 @@ mod tests {
 
             // One genuinely valid new delta and one forged delta, both new.
             let good = signed_on(&sender, svc(&sender, 4), &key_id, nid, &sk, 7_000);
-            let attacker = SigningKey::MlDsa87(ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(
-                (&ATTACKER_SEED).into(),
-            ));
+            let attacker = SigningKey::MlDsa87(crate::mldsa::SigningKey::from_seed(&ATTACKER_SEED));
             let bad = SignedDelta::new_with_parents(
                 sender.did.clone(),
                 svc(&sender, 5),

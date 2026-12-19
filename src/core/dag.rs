@@ -286,14 +286,14 @@ mod tests {
     use crate::core::delta::{DeltaOp, SignedDelta, SigningKey};
     use crate::core::did::Did;
     use crate::core::hlc::HlcTimestamp;
-    type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+    type PqKey = crate::mldsa::SigningKey;
 
     fn did() -> Did {
         format!("did:crdt:{}", "a".repeat(64)).parse().unwrap()
     }
 
     fn key() -> SigningKey {
-        SigningKey::MlDsa87(PqKey::from_seed((&[5u8; 32]).into()))
+        SigningKey::MlDsa87(PqKey::from_seed(&[5u8; 32]))
     }
 
     /// Build a signed delta with the given op and parents. `n` varies the

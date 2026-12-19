@@ -400,12 +400,9 @@ mod tests {
 
     fn make_doc() -> (Document, Did) {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        type SigningKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type SigningKey = crate::mldsa::SigningKey;
         let dk = SigningKey::from_seed(&[42u8; 32].into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk).encode())
-        );
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&dk.public_key()));
         let (doc, _) = Document::new(&pk_mb).expect("new() must succeed");
         let did = doc.did.clone();
         (doc, did)
@@ -589,8 +586,8 @@ mod tests {
 
     fn make_non_genesis_delta(doc: &Document) -> crate::core::delta::SignedDelta {
         use crate::core::delta::SigningKey;
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
-        let dk = PqKey::from_seed((&[42u8; 32]).into());
+        type PqKey = crate::mldsa::SigningKey;
+        let dk = PqKey::from_seed(&[42u8; 32]);
         let sk = SigningKey::MlDsa87(dk);
         let signer = doc.verification_methods.entries()[0].id.clone();
         let genesis_hash = doc.export_bundle().unwrap().deltas[0]
@@ -635,7 +632,7 @@ mod tests {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type PqKey = crate::mldsa::SigningKey;
 
         // Two different genesis-like deltas: same did, each with parents=[]
         let (doc, did) = make_doc();
@@ -643,11 +640,8 @@ mod tests {
         let genesis1 = bundle.deltas[0].clone();
 
         // Create a second "genesis": AddVerificationMethod with a different key
-        let dk2 = PqKey::from_seed((&[99u8; 32]).into());
-        let pk2 = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk2).encode())
-        );
+        let dk2 = PqKey::from_seed(&[99u8; 32]);
+        let pk2 = format!("u{}", Base64UrlUnpadded::encode_string(&dk2.public_key()));
         let sk2 = SigningKey::MlDsa87(dk2);
         let genesis2 = SignedDelta::new_with_parents(
             did.clone(),
@@ -683,16 +677,13 @@ mod tests {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type PqKey = crate::mldsa::SigningKey;
 
         let (_doc, did) = make_doc();
 
         // Build a genesis-like delta for `did` but with an unrelated key.
-        let dk2 = PqKey::from_seed((&[77u8; 32]).into());
-        let pk2 = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk2).encode())
-        );
+        let dk2 = PqKey::from_seed(&[77u8; 32]);
+        let pk2 = format!("u{}", Base64UrlUnpadded::encode_string(&dk2.public_key()));
         let sk2 = SigningKey::MlDsa87(dk2);
         let fake_genesis = SignedDelta::new_with_parents(
             did.clone(),
@@ -733,16 +724,13 @@ mod tests {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type PqKey = crate::mldsa::SigningKey;
 
         let (_doc, did) = make_doc();
 
         // Same key as make_doc, so check (a) (DID ← key) passes…
-        let dk = PqKey::from_seed((&[42u8; 32]).into());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk).encode())
-        );
+        let dk = PqKey::from_seed(&[42u8; 32]);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&dk.public_key()));
         let sk = SigningKey::MlDsa87(dk);
         // …but the timestamp is not the canonical all-zero genesis timestamp,
         // so the received genesis hash differs from the reconstructed one.
@@ -779,10 +767,10 @@ mod tests {
     fn genesis_bootstrap_wrong_op_type_returns_bootstrap_failed() {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
-        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        type PqKey = crate::mldsa::SigningKey;
 
         let (_doc, did) = make_doc();
-        let dk = PqKey::from_seed((&[42u8; 32]).into());
+        let dk = PqKey::from_seed(&[42u8; 32]);
         let sk = SigningKey::MlDsa87(dk);
 
         let bad_genesis = SignedDelta::new_with_parents(

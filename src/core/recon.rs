@@ -181,7 +181,7 @@ mod tests {
     use crate::core::delta::{DeltaOp, SignedDelta, SigningKey};
     use crate::core::did::Did;
     use crate::core::hlc::HlcTimestamp;
-    type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+    type PqKey = crate::mldsa::SigningKey;
 
     fn did() -> Did {
         format!("did:crdt:{}", "a".repeat(64)).parse().unwrap()
@@ -194,7 +194,7 @@ mod tests {
             logical: 0,
             node_id: 1,
         };
-        let key = SigningKey::MlDsa87(PqKey::from_seed((&[5u8; 32]).into()));
+        let key = SigningKey::MlDsa87(PqKey::from_seed(&[5u8; 32]));
         SignedDelta::new_with_parents(did(), op, ts, parents, vm, &key).unwrap()
     }
 
