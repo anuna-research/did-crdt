@@ -178,3 +178,14 @@ cargo bench --bench resolve
 ## License
 
 MIT OR Apache-2.0
+
+
+## ML-DSA-87 migration
+
+The default delta suite uses RustCrypto ML-DSA-87 over the existing canonical signing input. Its public keys are 2,592 bytes and its signatures are 4,627 bytes. Existing identities need a fresh genesis and registration because the suite contributes to the DID hash. The separate secp256k1 suite remains classical.
+
+Build the configured resolver with `cargo build --locked --features service --bin did-crdt-service`. This build excludes pkarr and iroh. It serves signed updates at `/dids/:did/closure`. Configure trusted resolver addresses independently and verify the returned deltas against the expected DID. This server is in-memory only. The service never negotiates TLS itself. Deployment must supply transport security separately.
+
+The optional `sync` feature still depends on classical endpoint identities. It also supplies the existing disk store. A service-only process refuses persistence or replication settings to prevent accidental data loss.
+
+Mailbox entries now allow 64 KiB for signed bundles. The 4,096-entry cap keeps the aggregate payload budget at 256 MiB.

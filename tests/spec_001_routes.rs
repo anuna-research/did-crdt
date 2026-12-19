@@ -105,10 +105,10 @@ async fn slots_outside_the_grammar_are_refused() {
 async fn empty_and_oversized_bodies_are_refused() {
     let router = router();
     assert_eq!(put_slot(&router, &slot('c'), b"").await, StatusCode::BAD_REQUEST);
-    let oversized = vec![0u8; 4097];
-    assert_eq!(put_slot(&router, &slot('d'), &oversized).await, StatusCode::BAD_REQUEST);
+    let oversized = vec![0u8; 65_537];
+    assert_eq!(put_slot(&router, &slot('d'), &oversized).await, StatusCode::PAYLOAD_TOO_LARGE);
     // The cap itself is admitted.
-    let exactly = vec![0u8; 4096];
+    let exactly = vec![0u8; 65_536];
     assert_eq!(put_slot(&router, &slot('e'), &exactly).await, StatusCode::CREATED);
 }
 

@@ -64,12 +64,12 @@ tempfile  = "3"
 [[bin]]
 name              = "did-crdt-service"
 path              = "src/bin/did-crdt-service.rs"
-required-features = ["service", "sync"]
+required-features = ["service"]
 
 [[bin]]
 name              = "pkarr-relay-stub"
 path              = "src/bin/pkarr-relay-stub.rs"
-required-features = ["service"]
+required-features = ["service", "sync"]
 
 [[example]]
 name              = "two_node_demo"

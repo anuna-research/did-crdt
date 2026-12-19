@@ -186,6 +186,10 @@ impl Server {
     /// Returns an error if the TCP listener cannot bind or if the underlying
     /// `axum::serve` encounters an I/O error.
     pub async fn run(config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(not(feature = "sync"))]
+        if config.storage_path.is_some() || !config.peers.is_empty() || config.replicate_all {
+            return Err("service-only builds cannot honor storage or replication settings".into());
+        }
         #[allow(unused_mut)]
         let mut state = AppState::new();
 
