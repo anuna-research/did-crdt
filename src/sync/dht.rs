@@ -400,11 +400,11 @@ mod tests {
 
     fn make_doc() -> (Document, Did) {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use ed25519_dalek::SigningKey;
-        let dk = SigningKey::from_bytes(&[42u8; 32]);
+        type SigningKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        let dk = SigningKey::from_seed(&[42u8; 32].into());
         let pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk).encode())
         );
         let (doc, _) = Document::new(&pk_mb).expect("new() must succeed");
         let did = doc.did.clone();
@@ -589,9 +589,9 @@ mod tests {
 
     fn make_non_genesis_delta(doc: &Document) -> crate::core::delta::SignedDelta {
         use crate::core::delta::SigningKey;
-        use ed25519_dalek::SigningKey as DalekKey;
-        let dk = DalekKey::from_bytes(&[42u8; 32]);
-        let sk = SigningKey::Ed25519(dk);
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        let dk = PqKey::from_seed((&[42u8; 32]).into());
+        let sk = SigningKey::MlDsa87(dk);
         let signer = doc.verification_methods.entries()[0].id.clone();
         let genesis_hash = doc.export_bundle().unwrap().deltas[0]
             .content_hash()
@@ -635,7 +635,7 @@ mod tests {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use ed25519_dalek::SigningKey as DalekKey;
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
 
         // Two different genesis-like deltas: same did, each with parents=[]
         let (doc, did) = make_doc();
@@ -643,12 +643,12 @@ mod tests {
         let genesis1 = bundle.deltas[0].clone();
 
         // Create a second "genesis": AddVerificationMethod with a different key
-        let dk2 = DalekKey::from_bytes(&[99u8; 32]);
+        let dk2 = PqKey::from_seed((&[99u8; 32]).into());
         let pk2 = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(dk2.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk2).encode())
         );
-        let sk2 = SigningKey::Ed25519(dk2);
+        let sk2 = SigningKey::MlDsa87(dk2);
         let genesis2 = SignedDelta::new_with_parents(
             did.clone(),
             DeltaOp::AddVerificationMethod {
@@ -683,17 +683,17 @@ mod tests {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use ed25519_dalek::SigningKey as DalekKey;
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
 
         let (_doc, did) = make_doc();
 
         // Build a genesis-like delta for `did` but with an unrelated key.
-        let dk2 = DalekKey::from_bytes(&[77u8; 32]);
+        let dk2 = PqKey::from_seed((&[77u8; 32]).into());
         let pk2 = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(dk2.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk2).encode())
         );
-        let sk2 = SigningKey::Ed25519(dk2);
+        let sk2 = SigningKey::MlDsa87(dk2);
         let fake_genesis = SignedDelta::new_with_parents(
             did.clone(),
             DeltaOp::AddVerificationMethod {
@@ -733,17 +733,17 @@ mod tests {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use ed25519_dalek::SigningKey as DalekKey;
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
 
         let (_doc, did) = make_doc();
 
         // Same key as make_doc, so check (a) (DID ← key) passes…
-        let dk = DalekKey::from_bytes(&[42u8; 32]);
+        let dk = PqKey::from_seed((&[42u8; 32]).into());
         let pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&dk).encode())
         );
-        let sk = SigningKey::Ed25519(dk);
+        let sk = SigningKey::MlDsa87(dk);
         // …but the timestamp is not the canonical all-zero genesis timestamp,
         // so the received genesis hash differs from the reconstructed one.
         let tampered = SignedDelta::new_with_parents(
@@ -779,11 +779,11 @@ mod tests {
     fn genesis_bootstrap_wrong_op_type_returns_bootstrap_failed() {
         use crate::core::delta::{SignedDelta, SigningKey};
         use crate::sync::gossip::BootstrapError;
-        use ed25519_dalek::SigningKey as DalekKey;
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
 
         let (_doc, did) = make_doc();
-        let dk = DalekKey::from_bytes(&[42u8; 32]);
-        let sk = SigningKey::Ed25519(dk);
+        let dk = PqKey::from_seed((&[42u8; 32]).into());
+        let sk = SigningKey::MlDsa87(dk);
 
         let bad_genesis = SignedDelta::new_with_parents(
             did.clone(),

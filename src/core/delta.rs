@@ -15,8 +15,8 @@
 //!
 //! Two suites are supported:
 //!
-//! - [`SuiteType::Ed25519Signature2020`] — deterministic EdDSA over Curve25519
-//!   via `ed25519-dalek`.  Proof value: 64-byte signature encoded as
+//! - [`SuiteType::MlDsa87`] — FIPS 204 ML-DSA-87
+//!   via `ml-dsa`.  Proof value: 4627-byte signature encoded as
 //!   multibase base64url (no padding, `u` prefix).
 //!
 //! - [`SuiteType::EcdsaSecp256k1Signature2019`] — RFC 6979 deterministic
@@ -40,7 +40,8 @@ use crate::core::Result;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SuiteType {
     #[default]
-    Ed25519Signature2020,
+    #[serde(rename = "ML-DSA-87")]
+    MlDsa87,
     EcdsaSecp256k1Signature2019,
 }
 
@@ -48,7 +49,7 @@ impl SuiteType {
     /// Return the W3C verification method type string for this suite.
     pub fn verification_method_type(&self) -> &'static str {
         match self {
-            Self::Ed25519Signature2020 => "Ed25519VerificationKey2020",
+            Self::MlDsa87 => "ML-DSA-87",
             Self::EcdsaSecp256k1Signature2019 => "EcdsaSecp256k1VerificationKey2019",
         }
     }
@@ -109,7 +110,7 @@ pub enum DeltaOp {
     AddVerificationMethod {
         id: String,
         public_key_multibase: String,
-        /// The cryptographic suite used by this key.  Defaults to Ed25519
+        /// The cryptographic suite used by this key.  Defaults to ML-DSA-87
         /// for backwards compatibility with deltas created before this field
         /// was introduced.
         #[serde(default)]
@@ -160,8 +161,8 @@ pub enum DeltaOp {
 /// secure key storage and zeroisation; this type does not implement `Clone`
 /// to reduce accidental key copies.
 pub enum SigningKey {
-    /// Ed25519 private key (via `ed25519-dalek`).
-    Ed25519(ed25519_dalek::SigningKey),
+    /// ML-DSA-87 private key (via `ml-dsa`).
+    MlDsa87(ml_dsa::SigningKey<ml_dsa::MlDsa87>),
     /// secp256k1 ECDSA private key (via `k256`).
     Secp256k1(k256::ecdsa::SigningKey),
 }
@@ -170,7 +171,7 @@ impl SigningKey {
     /// Return the [`SuiteType`] that this key will produce.
     pub fn suite_type(&self) -> SuiteType {
         match self {
-            Self::Ed25519(_) => SuiteType::Ed25519Signature2020,
+            Self::MlDsa87(_) => SuiteType::MlDsa87,
             Self::Secp256k1(_) => SuiteType::EcdsaSecp256k1Signature2019,
         }
     }
@@ -277,14 +278,11 @@ impl SignedDelta {
         let created = ms_to_iso8601(timestamp.wall_ms);
 
         let (suite, proof_value) = match signing_key {
-            SigningKey::Ed25519(sk) => {
-                use ed25519_dalek::Signer as _;
-                let sig: ed25519_dalek::Signature = sk.sign(&input);
-                let encoded = format!(
-                    "u{}",
-                    Base64UrlUnpadded::encode_string(sig.to_bytes().as_ref())
-                );
-                (SuiteType::Ed25519Signature2020, encoded)
+            SigningKey::MlDsa87(sk) => {
+                use ml_dsa::Signer as _;
+                let sig: ml_dsa::Signature<ml_dsa::MlDsa87> = sk.sign(&input);
+                let encoded = format!("u{}", Base64UrlUnpadded::encode_string(&sig.encode()));
+                (SuiteType::MlDsa87, encoded)
             }
             SigningKey::Secp256k1(sk) => {
                 let sig: k256::ecdsa::Signature = sk.sign(&input);
@@ -322,7 +320,7 @@ impl SignedDelta {
     ) -> Self {
         Self {
             proof: DeltaProof {
-                suite: SuiteType::Ed25519Signature2020,
+                suite: SuiteType::MlDsa87,
                 verification_method,
                 created: ms_to_iso8601(timestamp.wall_ms),
                 proof_value: String::new(),
@@ -542,7 +540,7 @@ mod tests {
         let op = DeltaOp::Deactivate;
         let delta = SignedDelta::unsigned(did.clone(), op, ts, format!("{}#key-0", did));
         assert!(delta.proof.proof_value.is_empty());
-        assert_eq!(delta.proof.suite, SuiteType::Ed25519Signature2020);
+        assert_eq!(delta.proof.suite, SuiteType::MlDsa87);
     }
 
     // ── SignedDelta::signing_input ────────────────────────────────────────────
@@ -649,8 +647,8 @@ mod tests {
 
     #[test]
     fn new_with_parents_canonicalises_parent_set() {
-        use ed25519_dalek::SigningKey as DalekKey;
-        let sk = SigningKey::Ed25519(DalekKey::from_bytes(&[7u8; 32]));
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        let sk = SigningKey::MlDsa87(PqKey::from_seed((&[7u8; 32]).into()));
         let did: Did = format!("did:crdt:{}", "a".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
             wall_ms: 1,
@@ -680,8 +678,8 @@ mod tests {
 
     #[test]
     fn signing_input_covers_parents() {
-        use ed25519_dalek::SigningKey as DalekKey;
-        let sk = SigningKey::Ed25519(DalekKey::from_bytes(&[8u8; 32]));
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
+        let sk = SigningKey::MlDsa87(PqKey::from_seed((&[8u8; 32]).into()));
         let did: Did = format!("did:crdt:{}", "b".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
             wall_ms: 1,
@@ -716,14 +714,14 @@ mod tests {
         assert_ne!(d0.proof.proof_value, d1.proof.proof_value);
     }
 
-    // ── SignedDelta::new with Ed25519 ─────────────────────────────────────────
+    // ── SignedDelta::new with ML-DSA-87 ─────────────────────────────────────────
 
     #[test]
-    fn ed25519_sign_and_proof_structure() {
-        use ed25519_dalek::SigningKey as DalekKey;
+    fn mldsa87_sign_and_proof_structure() {
+        type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
         let raw = [1u8; 32];
-        let sk = DalekKey::from_bytes(&raw);
-        let signing_key = SigningKey::Ed25519(sk);
+        let sk = PqKey::from_seed((&raw).into());
+        let signing_key = SigningKey::MlDsa87(sk);
 
         let did: Did = format!("did:crdt:{}", "d".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
@@ -741,18 +739,18 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(delta.proof.suite, SuiteType::Ed25519Signature2020);
+        assert_eq!(delta.proof.suite, SuiteType::MlDsa87);
         assert_eq!(delta.proof.verification_method, vm);
         assert!(
             delta.proof.proof_value.starts_with('u'),
             "must be multibase base64url"
         );
-        // 64-byte Ed25519 sig → base64url(64) = 86 chars + 'u' prefix = 87
-        assert_eq!(delta.proof.proof_value.len(), 87);
+        // 4627-byte signature plus multibase prefix
+        assert_eq!(delta.proof.proof_value.len(), 6171);
     }
 
     #[test]
-    fn ed25519_signing_is_deterministic() {
+    fn mldsa87_signing_is_deterministic() {
         let did: Did = format!("did:crdt:{}", "e".repeat(64)).parse().unwrap();
         let ts = HlcTimestamp {
             wall_ms: 1_000,
@@ -761,10 +759,10 @@ mod tests {
         };
         let vm = format!("{}#key-0", did);
 
-        // Ed25519 is deterministic — same key + same message → same signature.
+        // ML-DSA-87 is deterministic — same key + same message → same signature.
         let make = || {
-            let sk2 = ed25519_dalek::SigningKey::from_bytes(&[2u8; 32]);
-            let key = SigningKey::Ed25519(sk2);
+            let sk2 = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[2u8; 32]).into());
+            let key = SigningKey::MlDsa87(sk2);
             SignedDelta::new_genesis(did.clone(), DeltaOp::Deactivate, ts, vm.clone(), &key)
                 .unwrap()
                 .proof

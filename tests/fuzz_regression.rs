@@ -173,7 +173,7 @@ fn signed_delta_invalid_did_format() {
     let result: Result<SignedDelta, _> = serde_json::from_str(
         r#"{"did":"did:crdt:tooshort","timestamp":{"wall_ms":0,"logical":0,"node_id":0},
            "op":{"type":"deactivate"},
-           "proof":{"type":"Ed25519Signature2020","verification_method":"did:crdt:tooshort#key-0",
+           "proof":{"type":"MlDsa87","verification_method":"did:crdt:tooshort#key-0",
                     "created":"1970-01-01T00:00:00.000Z","proof_value":""}}"#,
     );
     assert!(result.is_err());

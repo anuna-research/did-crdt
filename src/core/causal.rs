@@ -164,7 +164,7 @@ mod tests {
     use crate::core::delta::{default_relationships, SigningKey, SuiteType};
     use crate::core::did::Did;
     use crate::core::hlc::HlcTimestamp;
-    use ed25519_dalek::SigningKey as DalekKey;
+    type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
 
     fn did() -> Did {
         format!("did:crdt:{}", "a".repeat(64)).parse().unwrap()
@@ -175,7 +175,7 @@ mod tests {
     }
 
     fn signing() -> SigningKey {
-        SigningKey::Ed25519(DalekKey::from_bytes(&[5u8; 32]))
+        SigningKey::MlDsa87(PqKey::from_seed((&[5u8; 32]).into()))
     }
 
     /// A delta signed by `key-0` with the given op and parents.

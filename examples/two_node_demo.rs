@@ -39,12 +39,12 @@ async fn main() -> anyhow::Result<()> {
     println!("{sep}\n");
 
     // ── [1/6] Keypair + DID ───────────────────────────────────────────────────
-    println!("[1/6] Generating Ed25519 keypair …");
+    println!("[1/6] Generating ML-DSA-87 keypair …");
     let raw = [0x42u8; 32];
-    let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
+    let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
     let pk_mb = format!(
         "u{}",
-        Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+        Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
     );
     let (doc_template, genesis_delta) = Document::new(&pk_mb)?;
     let did = doc_template.did.clone();
@@ -149,14 +149,14 @@ async fn main() -> anyhow::Result<()> {
 
     // ── [5/6] Submit a signed delta to node A ────────────────────────────────
     println!("[5/6] Submitting signed delta to node A (revoking credential) …");
-    let nid = node_id_from_pubkey(sk.verifying_key().as_bytes());
+    let nid = node_id_from_pubkey(&ml_dsa::Keypair::verifying_key(&sk).encode());
     let ts = HlcTimestamp {
         wall_ms: 1_000,
         logical: 0,
         node_id: nid,
     };
     let signer_id = format!("{did}#key-0");
-    let signing_key = SigningKey::Ed25519(sk);
+    let signing_key = SigningKey::MlDsa87(sk);
     let delta = SignedDelta::new_with_parents(
         did.clone(),
         DeltaOp::RevokeCredential {

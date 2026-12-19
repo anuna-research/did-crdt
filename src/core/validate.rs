@@ -9,7 +9,7 @@
 //! The two trust-boundary checks enforced here are:
 //!
 //! 1. **Signature validity** — the delta bytes were produced by the claimed
-//!    signing key (Ed25519 via `ed25519-dalek` or secp256k1 ECDSA via `k256`).
+//!    signing key (ML-DSA-87 via `ml-dsa` or secp256k1 ECDSA via `k256`).
 //! 2. **Authorisation** — the signing key is permitted to perform the
 //!    requested operation given the current document state (DID match,
 //!    deactivation guard, seq-check for `RotateKey`, signer known).
@@ -17,11 +17,12 @@
 //! # Public-key encoding
 //!
 //! Public keys stored in `verification_methods` MUST be multibase base64url
-//! (`u` prefix, no padding).  For Ed25519, the 32-byte raw public key is
+//! (`u` prefix, no padding).  For ML-DSA-87, the 2592-byte raw public key is
 //! encoded.  For secp256k1, the 33-byte SEC1 compressed public key is encoded.
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
-use ed25519_dalek::Verifier as _;
+use k256::ecdsa::signature::Verifier as _;
+use ml_dsa::Verifier as _;
 
 #[cfg(test)]
 use crate::core::delta::default_relationships;
@@ -137,8 +138,8 @@ pub fn verify_signature(delta: &SignedDelta, doc: &Document) -> Result<()> {
     // The proof metadata fields (suite, verification_method) are NOT explicitly
     // bound in the signed payload.  This is intentional to avoid circularity,
     // and is safe because:
-    //   - Suite confusion is prevented by key-byte-length mismatch: Ed25519
-    //     uses 32-byte keys, secp256k1 SEC1-compressed uses 33 bytes. A
+    //   - Suite confusion is prevented by key-byte-length mismatch: ML-DSA-87
+    //     uses 2592-byte keys, secp256k1 SEC1-compressed uses 33 bytes. A
     //     signature from one suite will fail to decode under the other.
     //   - Cross-document VM tampering is prevented by the DID match check in
     //     check_authorisation (the key lookup below scans only keys registered
@@ -187,18 +188,13 @@ pub fn verify_signature(delta: &SignedDelta, doc: &Document) -> Result<()> {
 
     // Verify using the suite declared in the proof.
     match &delta.proof.suite {
-        SuiteType::Ed25519Signature2020 => {
-            let key_arr: &[u8; 32] = key_bytes
-                .as_slice()
-                .try_into()
+        SuiteType::MlDsa87 => {
+            let key =
+                ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(key_bytes.as_slice())
+                    .map_err(|_| Error::InvalidSignature)?;
+            let vk = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&key);
+            let sig = ml_dsa::Signature::<ml_dsa::MlDsa87>::try_from(sig_bytes.as_slice())
                 .map_err(|_| Error::InvalidSignature)?;
-            let vk = ed25519_dalek::VerifyingKey::from_bytes(key_arr)
-                .map_err(|_| Error::InvalidSignature)?;
-            let sig_arr: &[u8; 64] = sig_bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::InvalidSignature)?;
-            let sig = ed25519_dalek::Signature::from_bytes(sig_arr);
             vk.verify(&input, &sig).map_err(|_| Error::InvalidSignature)
         }
         SuiteType::EcdsaSecp256k1Signature2019 => {
@@ -320,23 +316,23 @@ mod tests {
     use crate::core::document::Document;
     use crate::core::hlc::HlcTimestamp;
 
-    // ── helper: build a Document whose genesis key is a real Ed25519 key ──────
+    // ── helper: build a Document whose genesis key is a real ML-DSA-87 key ──────
 
-    fn ed25519_doc() -> (Document, ed25519_dalek::SigningKey, String) {
+    fn mldsa87_doc() -> (Document, ml_dsa::SigningKey<ml_dsa::MlDsa87>, String) {
         let raw = [0x42u8; 32];
-        let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
         let pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
         );
         let (doc, _) = Document::new(&pk_mb).unwrap();
         let key_id = doc.verification_methods.entries()[0].id.clone();
         (doc, sk, key_id)
     }
 
-    /// Derive the correct node_id for an Ed25519 signing key.
-    fn ed25519_node_id(sk: &ed25519_dalek::SigningKey) -> u64 {
-        node_id_from_pubkey(sk.verifying_key().as_bytes())
+    /// Derive the correct node_id for an ML-DSA-87 signing key.
+    fn mldsa87_node_id(sk: &ml_dsa::SigningKey<ml_dsa::MlDsa87>) -> u64 {
+        node_id_from_pubkey(&ml_dsa::Keypair::verifying_key(sk).encode())
     }
 
     /// Derive the correct node_id for a secp256k1 signing key.
@@ -373,10 +369,10 @@ mod tests {
     // ── verify_signature ──────────────────────────────────────────────────────
 
     #[test]
-    fn verify_ed25519_valid_signature() {
-        let (doc, sk, key_id) = ed25519_doc();
-        let nid = ed25519_node_id(&sk);
-        let signing_key = SigningKey::Ed25519(sk);
+    fn verify_mldsa87_valid_signature() {
+        let (doc, sk, key_id) = mldsa87_doc();
+        let nid = mldsa87_node_id(&sk);
+        let signing_key = SigningKey::MlDsa87(sk);
         let delta = SignedDelta::new_genesis(
             doc.did.clone(),
             DeltaOp::RevokeCredential {
@@ -417,9 +413,9 @@ mod tests {
     }
 
     #[test]
-    fn verify_ed25519_wrong_node_id_rejected() {
-        let (doc, sk, key_id) = ed25519_doc();
-        let signing_key = SigningKey::Ed25519(sk);
+    fn verify_mldsa87_wrong_node_id_rejected() {
+        let (doc, sk, key_id) = mldsa87_doc();
+        let signing_key = SigningKey::MlDsa87(sk);
         // Use an arbitrary node_id that doesn't match the key.
         let delta = SignedDelta::new_genesis(
             doc.did.clone(),
@@ -448,7 +444,7 @@ mod tests {
             ActiveKey, Deactivated, DocumentData, Revocations, RevokedVerificationMethods,
             ServiceEndpoints, VerificationMethods,
         };
-        let (ref_doc, _, key_id) = ed25519_doc();
+        let (ref_doc, _, key_id) = mldsa87_doc();
         let empty_doc = Document {
             did: ref_doc.did.clone(),
             verification_methods: VerificationMethods::new(),
@@ -485,7 +481,7 @@ mod tests {
     fn verify_empty_proof_value_rejected_on_active_doc() {
         // An active document (has at least one verification method) must reject
         // unsigned deltas — this is the FINDING-001 fix.
-        let (doc, _, key_id) = ed25519_doc();
+        let (doc, _, key_id) = mldsa87_doc();
         let delta = SignedDelta::unsigned(doc.did.clone(), DeltaOp::Deactivate, ts(), key_id);
         assert!(
             verify_signature(&delta, &doc).is_err(),
@@ -495,9 +491,9 @@ mod tests {
 
     #[test]
     fn verify_tampered_proof_value_fails() {
-        let (doc, sk, key_id) = ed25519_doc();
-        let nid = ed25519_node_id(&sk);
-        let signing_key = SigningKey::Ed25519(sk);
+        let (doc, sk, key_id) = mldsa87_doc();
+        let nid = mldsa87_node_id(&sk);
+        let signing_key = SigningKey::MlDsa87(sk);
         let mut delta = SignedDelta::new_genesis(
             doc.did.clone(),
             DeltaOp::Deactivate,
@@ -524,9 +520,9 @@ mod tests {
 
     #[test]
     fn verify_unknown_verification_method_fails() {
-        let (doc, sk, _key_id) = ed25519_doc();
-        let nid = ed25519_node_id(&sk);
-        let signing_key = SigningKey::Ed25519(sk);
+        let (doc, sk, _key_id) = mldsa87_doc();
+        let nid = mldsa87_node_id(&sk);
+        let signing_key = SigningKey::MlDsa87(sk);
         // Sign with a vm id that is NOT in the document.
         let delta = SignedDelta::new_genesis(
             doc.did.clone(),
@@ -548,11 +544,11 @@ mod tests {
 
     #[test]
     fn verify_wrong_key_fails() {
-        let (doc, _sk, key_id) = ed25519_doc();
-        // Sign with a *different* Ed25519 key but claim the document's key_id.
-        let different_sk = ed25519_dalek::SigningKey::from_bytes(&[0x99u8; 32]);
-        let nid = ed25519_node_id(&different_sk);
-        let signing_key = SigningKey::Ed25519(different_sk);
+        let (doc, _sk, key_id) = mldsa87_doc();
+        // Sign with a *different* ML-DSA-87 key but claim the document's key_id.
+        let different_sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[0x99u8; 32]).into());
+        let nid = mldsa87_node_id(&different_sk);
+        let signing_key = SigningKey::MlDsa87(different_sk);
         let delta = SignedDelta::new_genesis(
             doc.did.clone(),
             DeltaOp::Deactivate,
@@ -575,19 +571,19 @@ mod tests {
 
     #[test]
     fn authorisation_valid_delta_passes() {
-        let (doc, _, key_id) = ed25519_doc();
+        let (doc, _, key_id) = mldsa87_doc();
         let delta = SignedDelta::unsigned(doc.did.clone(), DeltaOp::Deactivate, ts(), key_id);
         assert!(check_authorisation(&delta, &doc).is_ok());
     }
 
     #[test]
     fn authorisation_did_mismatch_rejected() {
-        let (doc, _, key_id) = ed25519_doc();
+        let (doc, _, key_id) = mldsa87_doc();
         // Create a second document with a *different* key so its DID differs.
-        let other_sk = ed25519_dalek::SigningKey::from_bytes(&[0x77u8; 32]);
+        let other_sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&[0x77u8; 32]).into());
         let other_pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(other_sk.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&other_sk).encode())
         );
         let (other, _) = Document::new(&other_pk_mb).unwrap();
         // Delta targets `other.did` — must be rejected by `doc`.
@@ -600,7 +596,7 @@ mod tests {
 
     #[test]
     fn authorisation_deactivated_document_rejected() {
-        let (mut doc, _, key_id) = ed25519_doc();
+        let (mut doc, _, key_id) = mldsa87_doc();
         // Deactivate the document.
         let mut deact =
             SignedDelta::unsigned(doc.did.clone(), DeltaOp::Deactivate, ts(), key_id.clone());
@@ -628,7 +624,7 @@ mod tests {
 
     #[test]
     fn authorisation_unknown_signer_rejected() {
-        let (doc, _, _) = ed25519_doc();
+        let (doc, _, _) = mldsa87_doc();
         let delta = SignedDelta::unsigned(
             doc.did.clone(),
             DeltaOp::Deactivate,
@@ -648,7 +644,7 @@ mod tests {
             ActiveKey, Deactivated, DocumentData, Revocations, RevokedVerificationMethods,
             ServiceEndpoints, VerificationMethods,
         };
-        let (ref_doc, _, key_id) = ed25519_doc();
+        let (ref_doc, _, key_id) = mldsa87_doc();
         let empty_doc = Document {
             did: ref_doc.did.clone(),
             verification_methods: VerificationMethods::new(),
@@ -711,7 +707,7 @@ mod tests {
 
     #[test]
     fn authorisation_genesis_rejects_deactivate() {
-        let (ref_doc, _, key_id) = ed25519_doc();
+        let (ref_doc, _, key_id) = mldsa87_doc();
         let empty_doc = empty_doc_for(&ref_doc);
         let delta = SignedDelta::unsigned(ref_doc.did.clone(), DeltaOp::Deactivate, ts(), key_id);
         assert!(
@@ -722,7 +718,7 @@ mod tests {
 
     #[test]
     fn authorisation_genesis_rejects_rotate_key() {
-        let (ref_doc, _, key_id) = ed25519_doc();
+        let (ref_doc, _, key_id) = mldsa87_doc();
         let empty_doc = empty_doc_for(&ref_doc);
         let delta = SignedDelta::unsigned(
             ref_doc.did.clone(),
@@ -741,7 +737,7 @@ mod tests {
 
     #[test]
     fn authorisation_genesis_rejects_revoke_credential() {
-        let (ref_doc, _, key_id) = ed25519_doc();
+        let (ref_doc, _, key_id) = mldsa87_doc();
         let empty_doc = empty_doc_for(&ref_doc);
         let delta = SignedDelta::unsigned(
             ref_doc.did.clone(),
@@ -759,7 +755,7 @@ mod tests {
 
     #[test]
     fn authorisation_rotate_key_seq_check_passes_when_greater() {
-        let (doc, _, key_id) = ed25519_doc();
+        let (doc, _, key_id) = mldsa87_doc();
         // seq=1 > current_seq=0 → must pass.
         let delta = SignedDelta::unsigned(
             doc.did.clone(),
@@ -775,7 +771,7 @@ mod tests {
 
     #[test]
     fn authorisation_rotate_key_equal_seq_is_admitted_for_crdt_tiebreak() {
-        let (mut doc, _, key_id) = ed25519_doc();
+        let (mut doc, _, key_id) = mldsa87_doc();
         // First rotation to seq=1.
         let mut r1 = SignedDelta::unsigned(
             doc.did.clone(),
@@ -813,7 +809,7 @@ mod tests {
 
     #[test]
     fn authorisation_rotate_key_lower_seq_is_admitted_but_never_wins() {
-        let (mut doc, _, key_id) = ed25519_doc();
+        let (mut doc, _, key_id) = mldsa87_doc();
         // Advance to seq=5.
         let mut r = SignedDelta::unsigned(
             doc.did.clone(),
@@ -860,7 +856,7 @@ mod tests {
 
     #[test]
     fn authorisation_revoked_vm_rejected() {
-        let (mut doc, _, key_id) = ed25519_doc();
+        let (mut doc, _, key_id) = mldsa87_doc();
 
         // Add a second key so we can revoke the first.
         let key1_id = format!("{}#key-1", doc.did);

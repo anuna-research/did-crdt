@@ -511,19 +511,19 @@ mod tests {
     use crate::core::delta::SigningKey;
     use crate::core::validate::node_id_from_pubkey;
     use base64ct::{Base64UrlUnpadded, Encoding as _};
-    use ed25519_dalek::SigningKey as DalekKey;
+    type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa87>;
 
     /// Deterministic genesis keypair shared by all replicas in a test (same key
     /// ⇒ same DID + genesis), so concurrently-signed deltas verify on each peer.
     const GOSSIP_SEED: [u8; 32] = [7u8; 32];
 
     fn signing_key() -> SigningKey {
-        SigningKey::Ed25519(DalekKey::from_bytes(&GOSSIP_SEED))
+        SigningKey::MlDsa87(PqKey::from_seed((&GOSSIP_SEED).into()))
     }
 
     fn signer_node_id() -> u64 {
         node_id_from_pubkey(
-            DalekKey::from_bytes(&GOSSIP_SEED)
+            PqKey::from_seed((&GOSSIP_SEED).into())
                 .verifying_key()
                 .as_bytes(),
         )
@@ -533,7 +533,7 @@ mod tests {
         let pk_mb = format!(
             "u{}",
             Base64UrlUnpadded::encode_string(
-                DalekKey::from_bytes(&GOSSIP_SEED)
+                PqKey::from_seed((&GOSSIP_SEED).into())
                     .verifying_key()
                     .as_bytes()
             )
@@ -1029,7 +1029,7 @@ mod tests {
         // signed by a key the document never authorised — so neither node binding
         // nor causal admission rejects it; only the signature check can.
         const ATTACKER_SEED: [u8; 32] = [0x99u8; 32];
-        let attacker = SigningKey::Ed25519(DalekKey::from_bytes(&ATTACKER_SEED));
+        let attacker = SigningKey::MlDsa87(PqKey::from_seed((&ATTACKER_SEED).into()));
         let key_id = a.verification_methods.entries()[0].id.clone();
         let forged = SignedDelta::new_with_parents(
             a.did.clone(),

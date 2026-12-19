@@ -571,14 +571,14 @@ mod tests {
         use axum::body::to_bytes;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-        // Use a real Ed25519 keypair so verify_signature passes at the Tier 1
+        // Use a real ML-DSA-87 keypair so verify_signature passes at the Tier 1
         // trust boundary.  The public key is encoded as multibase base64url
         // (`u` prefix, no padding) as required by the document model.
         let raw = [0xBBu8; 32];
-        let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
         let pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
         );
 
         let state = AppState::new();
@@ -612,14 +612,16 @@ mod tests {
         //    The handler now enforces verify_signature at the trust boundary,
         //    so unsigned deltas on active documents are rejected with 403.
         let did = did_str.parse::<crate::core::did::Did>().unwrap();
-        let node_id = crate::core::validate::node_id_from_pubkey(sk.verifying_key().as_bytes());
+        let node_id = crate::core::validate::node_id_from_pubkey(
+            &ml_dsa::Keypair::verifying_key(&sk).encode(),
+        );
         let ts = HlcTimestamp {
             wall_ms: 1_000,
             logical: 1,
             node_id,
         };
         let signer = format!("{did}#key-0");
-        let signing_key = SigningKey::Ed25519(sk);
+        let signing_key = SigningKey::MlDsa87(sk);
         // Ground the delta on the document's current frontier (SPEC-036). Genesis
         // derivation is deterministic, so a client (here, the test) can recompute
         // the genesis hash from the public key. Exposing the live frontier via the
@@ -659,10 +661,10 @@ mod tests {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
         let raw = [0xCCu8; 32];
-        let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed((&raw).into());
         let pk_mb = format!(
             "u{}",
-            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
+            Base64UrlUnpadded::encode_string(&ml_dsa::Keypair::verifying_key(&sk).encode())
         );
 
         let state = AppState::new();

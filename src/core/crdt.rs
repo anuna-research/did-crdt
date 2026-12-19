@@ -40,7 +40,7 @@ pub struct VerificationMethodEntry {
     pub public_key_multibase: String,
     /// The cryptographic suite type for this key.
     ///
-    /// Defaults to `Ed25519Signature2020` for backwards compatibility with
+    /// Defaults to `MlDsa87` for backwards compatibility with
     /// entries created before this field was introduced.
     #[serde(default)]
     pub suite_type: SuiteType,
