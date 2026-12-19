@@ -102,6 +102,13 @@ pub async fn create_did(
     // crash between the two loses a broadcast rather than the document.
     #[cfg(feature = "sync")]
     persist(&state, &did).await;
+    #[cfg(not(feature = "sync"))]
+    if let Some(store) = &state.snapshots {
+        if let Err(err) = store.persist(&state.docs, &did).await {
+            eprintln!("snapshot failed: {err}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
 
     // Announce the new DID to peers so they can reconcile (CON-004 step 4).
     #[cfg(feature = "sync")]
@@ -275,6 +282,19 @@ pub async fn submit_delta(
         }
     }
 
+    use crate::core::delta::{DeltaOp, SuiteType};
+    if !matches!(delta.proof.suite, SuiteType::MlDsa87)
+        || matches!(
+            &delta.op,
+            DeltaOp::AddVerificationMethod {
+                suite_type: SuiteType::EcdsaSecp256k1Signature2019,
+                ..
+            }
+        )
+    {
+        return (StatusCode::BAD_REQUEST, "ML-DSA-87 required").into_response();
+    }
+
     if delta.did.to_string() != did_str {
         return (
             StatusCode::BAD_REQUEST,
@@ -336,6 +356,13 @@ pub async fn submit_delta(
             // Persist the merged state before announcing it (see create_did).
             #[cfg(feature = "sync")]
             persist(&state, &did).await;
+            #[cfg(not(feature = "sync"))]
+            if let Some(store) = &state.snapshots {
+                if let Err(err) = store.persist(&state.docs, &did).await {
+                    eprintln!("snapshot failed: {err}");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
             // Announce the updated state to peers so they can reconcile (CON-004 step 4).
             #[cfg(feature = "sync")]
             if let Some(node) = &state.live_node {
@@ -411,7 +438,14 @@ pub async fn get_health(State(state): State<AppState>) -> Response {
         state.live_node.is_some(),
     );
     #[cfg(not(feature = "sync"))]
-    let (storage, sync) = ("ephemeral", false);
+    let (storage, sync) = (
+        if state.snapshots.is_some() {
+            "durable"
+        } else {
+            "ephemeral"
+        },
+        false,
+    );
 
     (
         StatusCode::OK,

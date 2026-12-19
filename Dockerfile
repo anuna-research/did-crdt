@@ -33,7 +33,7 @@ RUN mkdir -p src/bin benches examples \
 
 # Compile the full dependency graph against the stubs. This is the expensive
 # layer (iroh + friends) and it is invalidated only by Cargo.{toml,lock}.
-RUN cargo build --release --locked --features service,sync --bin did-crdt-service
+RUN cargo build --release --locked --features service --bin did-crdt-service
 
 # Now the real source. Only the did-crdt crate itself recompiles.
 COPY src ./src
@@ -41,12 +41,12 @@ COPY src ./src
 # COPY refreshes mtimes, but touch the crate roots explicitly so Cargo cannot
 # reuse the stub fingerprint.
 RUN touch src/lib.rs src/bin/did-crdt-service.rs \
-    && cargo build --release --locked --features service,sync --bin did-crdt-service
+    && cargo build --release --locked --features service --bin did-crdt-service
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
 
-# CA certs for the pkarr HTTPS relay and iroh TLS.
+# System trust roots.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -72,7 +72,6 @@ VOLUME ["/data"]
 
 # ── Configuration via environment variables ───────────────────────────────────
 # LISTEN_ADDR  — TCP bind address          (default: 0.0.0.0:8080)
-# PEERS        — comma-separated peer list (default: empty)
 # STORAGE_PATH — persistent store dir      (default: unset ⇒ in-memory only)
 ENV LISTEN_ADDR=0.0.0.0:8080
 

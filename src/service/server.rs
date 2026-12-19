@@ -102,6 +102,8 @@ pub struct AppState {
     /// process is ephemeral.
     #[cfg(feature = "sync")]
     pub persistence: Option<Arc<crate::sync::store::FsBlobStore>>,
+    #[cfg(not(feature = "sync"))]
+    pub(crate) snapshots: Option<Arc<super::snapshots::Snapshots>>,
     /// Prometheus metrics.
     pub metrics: Arc<Metrics>,
     /// Total timeout for cold-start DID resolution.
@@ -119,6 +121,8 @@ impl AppState {
             dht: None,
             #[cfg(feature = "sync")]
             persistence: None,
+            #[cfg(not(feature = "sync"))]
+            snapshots: None,
             metrics: Arc::new(Metrics::new()),
             resolve_timeout: Duration::from_millis(10_000),
         }
@@ -187,11 +191,18 @@ impl Server {
     /// `axum::serve` encounters an I/O error.
     pub async fn run(config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(not(feature = "sync"))]
-        if config.storage_path.is_some() || !config.peers.is_empty() || config.replicate_all {
-            return Err("service-only builds cannot honor storage or replication settings".into());
+        if !config.peers.is_empty() || config.replicate_all {
+            return Err("service-only builds cannot honor replication settings".into());
         }
         #[allow(unused_mut)]
         let mut state = AppState::new();
+        #[cfg(not(feature = "sync"))]
+        if let Some(root) = config.storage_path.as_deref() {
+            state.snapshots = Some(Arc::new(super::snapshots::Snapshots::open(
+                root,
+                &state.docs,
+            )?));
+        }
 
         #[cfg(feature = "sync")]
         {
