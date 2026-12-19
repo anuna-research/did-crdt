@@ -401,7 +401,7 @@ mod tests {
     fn make_doc() -> (Document, Did) {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
         type SigningKey = crate::mldsa::SigningKey;
-        let dk = SigningKey::from_seed(&[42u8; 32].into());
+        let dk = SigningKey::from_seed(&[42u8; 32]);
         let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&dk.public_key()));
         let (doc, _) = Document::new(&pk_mb).expect("new() must succeed");
         let did = doc.did.clone();
