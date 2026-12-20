@@ -62,7 +62,7 @@ pub async fn preflight_slot() -> Response {
 }
 
 /// Maximum accepted rendezvous body (CON-002).
-pub const MAX_SLOT_BYTES: usize = 4096;
+pub const MAX_SLOT_BYTES: usize = 65_536;
 
 /// Slot lifetime in seconds (CON-002).
 pub const SLOT_TTL_SECONDS: u64 = 600;
@@ -71,12 +71,12 @@ pub const SLOT_TTL_SECONDS: u64 = 600;
 ///
 /// A DoS bound, not a semantic one (codex review, "unbounded, quadratic-cost
 /// write service"): without it a hostile writer streams fresh slots and holds
-/// `4 KiB * N` for the whole TTL while every request paid an O(N) scan. At the
+/// `64 KiB * N` for the whole TTL while every request paid an O(N) scan. At the
 /// TTL and body cap this ceiling bounds live storage to roughly 256 MiB, and a
 /// PUT beyond it is refused rather than allowed to grow the map without end.
 /// The rendezvous shares a process with the DID resolver, so the bound protects
 /// that too.
-pub const MAX_SLOTS: usize = 65_536;
+pub const MAX_SLOTS: usize = 4096;
 
 /// A stored mailbox entry.
 struct Slot {

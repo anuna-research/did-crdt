@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/anuna-research/did-crdt"
 keywords = ["did", "crdt", "decentralised-identity", "w3c"]
 categories = ["cryptography", "network-programming"]
-rust-version = "1.75"
+rust-version = "1.87"
 
 [features]
 default = []
@@ -24,7 +24,7 @@ serde_json = "1"
 thiserror  = "1"
 
 # ── cryptography ─────────────────────────────────────────────────────────────
-ed25519-dalek = { version = "2" }
+
 k256          = { version = "0.13", features = ["ecdsa"] }
 base64ct      = { version = "1", features = ["alloc"] }
 
@@ -46,9 +46,11 @@ pkarr       = { version = "2", optional = true, features = ["async", "relay"] }
 
 # ── wasm32 WASM-compatible getrandom backends ────────────────────────────────
 # Multiple major versions are in the dep tree (0.2, 0.3, 0.4) from
-# ed25519-dalek/k256/crdts transitively.  For wasm32-unknown-unknown each
+# ml-dsa/k256/crdts transitively.  For wasm32-unknown-unknown each
 # version needs a specific feature to compile.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+aws-lc-browser = { path = "aws-lc-browser" }
+zeroize = "1"
 getrandom    = { version = "0.2", features = ["js"] }
 getrandom03  = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 getrandom04  = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
@@ -64,12 +66,12 @@ tempfile  = "3"
 [[bin]]
 name              = "did-crdt-service"
 path              = "src/bin/did-crdt-service.rs"
-required-features = ["service", "sync"]
+required-features = ["service"]
 
 [[bin]]
 name              = "pkarr-relay-stub"
 path              = "src/bin/pkarr-relay-stub.rs"
-required-features = ["service"]
+required-features = ["service", "sync"]
 
 [[example]]
 name              = "two_node_demo"
@@ -88,3 +90,6 @@ harness = false
 lto           = true
 codegen-units = 1
 strip         = "debuginfo"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aws-lc-rs = {version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"]}

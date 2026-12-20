@@ -74,3 +74,6 @@ pub use crate::core::{
     document::Document,
     resolve::{DidDocument, ResolutionResult},
 };
+
+/// ML-DSA-87 signing and verification.
+pub mod mldsa;

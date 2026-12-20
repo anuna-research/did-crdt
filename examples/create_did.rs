@@ -7,7 +7,7 @@
 //!   cargo run --example create_did
 
 fn main() {
-    // TODO(phase-1): generate an Ed25519 keypair, call Document::new(),
+    // TODO(phase-1): generate an ML-DSA-87 keypair, call Document::new(),
     // and print the resolved W3C DID document as JSON.
     println!("TODO: implement create_did example (phase-1)");
 }

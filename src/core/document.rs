@@ -748,10 +748,10 @@ impl Document {
         Ok(applied)
     }
 
-    /// Render a multibase Ed25519 public key as an RFC 8037 OKP JWK.
+    /// Render a multibase ML-DSA-87 public key as an ML-DSA AKP JWK.
     ///
     /// Returns `None` for anything this cannot render faithfully — an unexpected
-    /// multibase prefix, or a key that is not 32 octets. A twin is omitted rather
+    /// multibase prefix, or a key that is not 2592 octets. A twin is omitted rather
     /// than guessed at: a `JsonWebKey` carrying the wrong bytes would verify
     /// signatures made by a key nobody authorised, which is worse than a document
     /// with no twin in it.
@@ -763,13 +763,13 @@ impl Document {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
         let raw = Base64UrlUnpadded::decode_vec(multibase.strip_prefix('u')?).ok()?;
-        if raw.len() != 32 {
+        if raw.len() != 2592 {
             return None;
         }
         Some(serde_json::json!({
-            "kty": "OKP",
-            "crv": "Ed25519",
-            "x": Base64UrlUnpadded::encode_string(&raw),
+            "kty": "AKP",
+            "alg": "ML-DSA-87",
+            "pub": Base64UrlUnpadded::encode_string(&raw),
         }))
     }
 
@@ -1253,7 +1253,7 @@ mod tests {
     use super::*;
 
     fn make_doc() -> (Document, SignedDelta) {
-        Document::new("zEd25519TestKey").expect("new() must succeed")
+        Document::new("zML-DSA-87TestKey").expect("new() must succeed")
     }
 
     // ── new() ─────────────────────────────────────────────────────────────────
@@ -1271,7 +1271,7 @@ mod tests {
         let (doc, _) = make_doc();
         let entries = doc.verification_methods.entries();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].public_key_multibase, "zEd25519TestKey");
+        assert_eq!(entries[0].public_key_multibase, "zML-DSA-87TestKey");
         assert!(entries[0].id.ends_with("#key-0"));
     }
 
@@ -1299,24 +1299,22 @@ mod tests {
         // AFTER a change to the hash input. So a refactor could silently
         // reissue every identifier in the world and the suite would stay green.
         //
-        // These vectors were captured from the implementation as it stood at
-        // c59fd24, before `derive_did` was extracted, and confirmed identical
-        // after. Changing them is not a test fix — it is a breaking change to
-        // the method, and needs a migration story before the numbers move.
+        // ML-DSA-87 changes the serialized genesis suite. Existing identities
+        // require fresh genesis and registration. Never reinterpret old keys.
         for (key, expected) in [
             (
-                "zEd25519TestKey",
-                "did:crdt:a9baa8e5775077f7c22e671167a641bab4498c7e06e7dd7d92c43b83656504db",
+                "zML-DSA-87TestKey",
+                "did:crdt:bb06a9f86a97837ea150966050ef53643f3ce13cfeb1fc659b192b1939707825",
             ),
             (
                 "zAnotherKey",
-                "did:crdt:bb2800f268648cc3abe559bcab94edcedcfa68ef7d462304e9920316c4c81f6b",
+                "did:crdt:e4d029706e85f5bd2fcbde708dc8fb4379c3c51b956a1ac56a978e2d4c864cf5",
             ),
             // The empty key is not a valid input, but it is a valid probe of
             // the encoding: it pins the framing around a zero-length field.
             (
                 "",
-                "did:crdt:cc650842519c330619c244a36d0530dab5eee84bd785a00c7b989121ba2f6d06",
+                "did:crdt:6d531ce893cdeac8ef397a009c452f67bb689b1a48d19b35aaf72e016d4f031f",
             ),
         ] {
             assert_eq!(
@@ -1376,7 +1374,7 @@ mod tests {
     #[test]
     fn document_dag_frontier_advances_with_parents() {
         use crate::core::delta::SigningKey;
-        use ed25519_dalek::SigningKey as DalekKey;
+        type PqKey = crate::mldsa::SigningKey;
 
         let (mut doc, genesis) = make_doc();
         // Genesis is the sole frontier member after creation.
@@ -1386,7 +1384,7 @@ mod tests {
         // A delta committing to the current frontier (proper DAG usage, REQ-361)
         // advances the frontier: the child replaces its parent.
         let signer = doc.verification_methods.entries()[0].id.clone();
-        let key = SigningKey::Ed25519(DalekKey::from_bytes(&[9u8; 32]));
+        let key = SigningKey::MlDsa87(PqKey::from_seed(&[9u8; 32]));
         let ts = HlcTimestamp {
             wall_ms: 2_000,
             logical: 0,
@@ -1814,12 +1812,9 @@ mod tests {
             resolved.verification_method[0]
                 .public_key_multibase
                 .as_deref(),
-            Some("zEd25519TestKey")
+            Some("zML-DSA-87TestKey")
         );
-        assert_eq!(
-            resolved.verification_method[0].r#type,
-            "Ed25519VerificationKey2020"
-        );
+        assert_eq!(resolved.verification_method[0].r#type, "ML-DSA-87");
         assert_eq!(resolved.authentication.len(), 1);
     }
 
@@ -2056,27 +2051,24 @@ mod tests {
 
     // ── closure bundle (the includeClosure resolution option) ─────────────────
 
-    /// A real Ed25519-backed document. Unsigned test deltas cannot be replayed:
+    /// A real ML-DSA-87-backed document. Unsigned test deltas cannot be replayed:
     /// `verify_signature` permits an empty proof only at genesis, which is
     /// exactly the property a replay-based verifier depends on.
     fn signed_doc() -> (Document, crate::core::delta::SigningKey, String) {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32]);
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
-        );
+        let sk = crate::mldsa::SigningKey::from_seed(&[0x42u8; 32]);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
         let (doc, _) = Document::new(&pk_mb).unwrap();
         let key_id = doc.verification_methods.entries()[0].id.clone();
-        (doc, crate::core::delta::SigningKey::Ed25519(sk), key_id)
+        (doc, crate::core::delta::SigningKey::MlDsa87(sk), key_id)
     }
 
     fn node_id_of(key: &crate::core::delta::SigningKey) -> u64 {
         match key {
-            crate::core::delta::SigningKey::Ed25519(sk) => {
-                crate::core::validate::node_id_from_pubkey(sk.verifying_key().as_bytes())
+            crate::core::delta::SigningKey::MlDsa87(sk) => {
+                crate::core::validate::node_id_from_pubkey(&sk.public_key())
             }
-            _ => unreachable!("tests use Ed25519"),
+            _ => unreachable!("tests use ML-DSA-87"),
         }
     }
 
@@ -2531,7 +2523,7 @@ mod tests {
         // The property is only worth anything if it actually derives the
         // identifier — assert the relation, not the string.
         assert_eq!(derive_did(&published).unwrap(), doc.did);
-        assert_eq!(published, "zEd25519TestKey");
+        assert_eq!(published, "zML-DSA-87TestKey");
     }
 
     #[test]
@@ -2621,7 +2613,7 @@ mod tests {
         let published = doc
             .genesis_public_key_multibase()
             .expect("the genuine genesis key must still be found");
-        assert_eq!(published, "zEd25519TestKey");
+        assert_eq!(published, "zML-DSA-87TestKey");
         assert_eq!(derive_did(&published).unwrap(), doc.did);
     }
 
@@ -3212,17 +3204,14 @@ mod tests {
         const OWNER_SEED: [u8; 32] = [0x42u8; 32];
         const ATTACKER_SEED: [u8; 32] = [0x99u8; 32];
 
-        /// A receiver/sender document whose genesis key is a real Ed25519 key.
+        /// A receiver/sender document whose genesis key is a real ML-DSA-87 key.
         fn signed_doc() -> (Document, SigningKey, String, u64) {
-            let sk = ed25519_dalek::SigningKey::from_bytes(&OWNER_SEED);
-            let nid = node_id_from_pubkey(sk.verifying_key().as_bytes());
-            let pk_mb = format!(
-                "u{}",
-                Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
-            );
+            let sk = crate::mldsa::SigningKey::from_seed(&OWNER_SEED);
+            let nid = node_id_from_pubkey(&sk.public_key());
+            let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
             let (doc, _) = Document::new(&pk_mb).unwrap();
             let key_id = doc.verification_methods.entries()[0].id.clone();
-            (doc, SigningKey::Ed25519(sk), key_id, nid)
+            (doc, SigningKey::MlDsa87(sk), key_id, nid)
         }
 
         /// A fresh replica tracking the same DID (genesis only) — the receiver.
@@ -3296,8 +3285,7 @@ mod tests {
             // A delta claiming the real authorised key id but signed by a key the
             // document never authorised. node_id is the real one, so it is the
             // *signature* check (not node binding) that must reject it.
-            let attacker =
-                SigningKey::Ed25519(ed25519_dalek::SigningKey::from_bytes(&ATTACKER_SEED));
+            let attacker = SigningKey::MlDsa87(crate::mldsa::SigningKey::from_seed(&ATTACKER_SEED));
             let forged = SignedDelta::new_with_parents(
                 sender.did.clone(),
                 svc(&sender, 99),
@@ -3403,8 +3391,7 @@ mod tests {
 
             // One genuinely valid new delta and one forged delta, both new.
             let good = signed_on(&sender, svc(&sender, 4), &key_id, nid, &sk, 7_000);
-            let attacker =
-                SigningKey::Ed25519(ed25519_dalek::SigningKey::from_bytes(&ATTACKER_SEED));
+            let attacker = SigningKey::MlDsa87(crate::mldsa::SigningKey::from_seed(&ATTACKER_SEED));
             let bad = SignedDelta::new_with_parents(
                 sender.did.clone(),
                 svc(&sender, 5),
@@ -3452,7 +3439,7 @@ mod tests {
             &DeltaOp::AddVerificationMethod {
                 id: id.to_owned(),
                 public_key_multibase: mb.to_owned(),
-                suite_type: SuiteType::Ed25519Signature2020,
+                suite_type: SuiteType::MlDsa87,
                 relationships: vec![VerificationRelationship::AssertionMethod],
             },
             next_ts(),
@@ -3485,7 +3472,7 @@ mod tests {
     fn an_asserting_key_is_twinned_as_a_json_web_key() {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-        let raw = [0x11u8; 32];
+        let raw = [0x11u8; 2592];
         let mb = format!("u{}", Base64UrlUnpadded::encode_string(&raw));
         let (mut doc, _) = Document::new(&mb).unwrap();
 
@@ -3513,9 +3500,9 @@ mod tests {
             .public_key_jwk
             .as_ref()
             .expect("a twin carries publicKeyJwk");
-        assert_eq!(jwk["kty"], "OKP");
-        assert_eq!(jwk["crv"], "Ed25519");
-        assert_eq!(jwk["x"], Base64UrlUnpadded::encode_string(&raw));
+        assert_eq!(jwk["kty"], "AKP");
+        assert_eq!(jwk["alg"], "ML-DSA-87");
+        assert_eq!(jwk["pub"], Base64UrlUnpadded::encode_string(&raw));
         assert!(
             jwk.get("d").is_none(),
             "a projection has no private component to leak"
@@ -3534,7 +3521,7 @@ mod tests {
     fn the_projection_does_not_move_the_identifier() {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-        let mb = format!("u{}", Base64UrlUnpadded::encode_string(&[0x22u8; 32]));
+        let mb = format!("u{}", Base64UrlUnpadded::encode_string(&[0x22u8; 2592]));
         let (mut doc, _) = Document::new(&mb).unwrap();
         let before = doc.did.to_string();
 
@@ -3556,7 +3543,7 @@ mod tests {
     fn twins_are_numbered_by_position_not_by_source_fragment() {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-        let mb = format!("u{}", Base64UrlUnpadded::encode_string(&[0x33u8; 32]));
+        let mb = format!("u{}", Base64UrlUnpadded::encode_string(&[0x33u8; 2592]));
         let (mut doc, _) = Document::new(&mb).unwrap();
 
         // Added out of order, and neither is `#key-0`.
@@ -3586,7 +3573,7 @@ mod tests {
     fn a_revoked_asserting_key_loses_its_twin() {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-        let mb = format!("u{}", Base64UrlUnpadded::encode_string(&[0x44u8; 32]));
+        let mb = format!("u{}", Base64UrlUnpadded::encode_string(&[0x44u8; 2592]));
         let (mut doc, _) = Document::new(&mb).unwrap();
         let id = format!("{}#key-1", doc.did);
 

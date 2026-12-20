@@ -363,7 +363,9 @@ async fn run_loop(
                         let snapshot = { docs.lock().get(did).cloned() };
                         if let Some(doc) = snapshot {
                             if let Err(e) = store.save(&doc).await {
-                                eprintln!("did-crdt: persisting {did} after gossip merge failed: {e}");
+                                eprintln!(
+                                    "did-crdt: persisting {did} after gossip merge failed: {e}"
+                                );
                             }
                         }
                     }
@@ -407,16 +409,13 @@ mod tests {
         use crate::core::delta::SigningKey;
         use crate::core::validate::node_id_from_pubkey;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
-        use ed25519_dalek::SigningKey as DalekKey;
+        type PqKey = crate::mldsa::SigningKey;
 
         const SEED: [u8; 32] = [11u8; 32];
-        let dk = DalekKey::from_bytes(&SEED);
-        let nid = node_id_from_pubkey(dk.verifying_key().as_bytes());
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(dk.verifying_key().as_bytes())
-        );
-        let sk = SigningKey::Ed25519(dk);
+        let dk = PqKey::from_seed(&SEED);
+        let nid = node_id_from_pubkey(&dk.public_key());
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&dk.public_key()));
+        let sk = SigningKey::MlDsa87(dk);
 
         let (mut doc, _) = Document::new(&pk_mb).expect("new() must succeed");
         let signer = doc.verification_methods.entries()[0].id.clone();

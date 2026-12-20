@@ -102,6 +102,8 @@ pub struct AppState {
     /// process is ephemeral.
     #[cfg(feature = "sync")]
     pub persistence: Option<Arc<crate::sync::store::FsBlobStore>>,
+    #[cfg(not(feature = "sync"))]
+    pub(crate) snapshots: Option<Arc<super::snapshots::Snapshots>>,
     /// Prometheus metrics.
     pub metrics: Arc<Metrics>,
     /// Total timeout for cold-start DID resolution.
@@ -119,6 +121,8 @@ impl AppState {
             dht: None,
             #[cfg(feature = "sync")]
             persistence: None,
+            #[cfg(not(feature = "sync"))]
+            snapshots: None,
             metrics: Arc::new(Metrics::new()),
             resolve_timeout: Duration::from_millis(10_000),
         }
@@ -186,8 +190,19 @@ impl Server {
     /// Returns an error if the TCP listener cannot bind or if the underlying
     /// `axum::serve` encounters an I/O error.
     pub async fn run(config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(not(feature = "sync"))]
+        if !config.peers.is_empty() || config.replicate_all {
+            return Err("service-only builds cannot honor replication settings".into());
+        }
         #[allow(unused_mut)]
         let mut state = AppState::new();
+        #[cfg(not(feature = "sync"))]
+        if let Some(root) = config.storage_path.as_deref() {
+            state.snapshots = Some(Arc::new(super::snapshots::Snapshots::open(
+                root,
+                &state.docs,
+            )?));
+        }
 
         #[cfg(feature = "sync")]
         {
@@ -571,15 +586,12 @@ mod tests {
         use axum::body::to_bytes;
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
-        // Use a real Ed25519 keypair so verify_signature passes at the Tier 1
+        // Use a real ML-DSA-87 keypair so verify_signature passes at the Tier 1
         // trust boundary.  The public key is encoded as multibase base64url
         // (`u` prefix, no padding) as required by the document model.
         let raw = [0xBBu8; 32];
-        let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
-        );
+        let sk = crate::mldsa::SigningKey::from_seed(&raw);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
 
         let state = AppState::new();
         let app = build_router(state);
@@ -612,14 +624,14 @@ mod tests {
         //    The handler now enforces verify_signature at the trust boundary,
         //    so unsigned deltas on active documents are rejected with 403.
         let did = did_str.parse::<crate::core::did::Did>().unwrap();
-        let node_id = crate::core::validate::node_id_from_pubkey(sk.verifying_key().as_bytes());
+        let node_id = crate::core::validate::node_id_from_pubkey(&sk.public_key());
         let ts = HlcTimestamp {
             wall_ms: 1_000,
             logical: 1,
             node_id,
         };
         let signer = format!("{did}#key-0");
-        let signing_key = SigningKey::Ed25519(sk);
+        let signing_key = SigningKey::MlDsa87(sk);
         // Ground the delta on the document's current frontier (SPEC-036). Genesis
         // derivation is deterministic, so a client (here, the test) can recompute
         // the genesis hash from the public key. Exposing the live frontier via the
@@ -659,11 +671,8 @@ mod tests {
         use base64ct::{Base64UrlUnpadded, Encoding as _};
 
         let raw = [0xCCu8; 32];
-        let sk = ed25519_dalek::SigningKey::from_bytes(&raw);
-        let pk_mb = format!(
-            "u{}",
-            Base64UrlUnpadded::encode_string(sk.verifying_key().as_bytes())
-        );
+        let sk = crate::mldsa::SigningKey::from_seed(&raw);
+        let pk_mb = format!("u{}", Base64UrlUnpadded::encode_string(&sk.public_key()));
 
         let state = AppState::new();
         let app = build_router(state);

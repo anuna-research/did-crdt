@@ -240,7 +240,7 @@ impl DidDocument {
     pub fn base_context() -> Vec<Value> {
         vec![
             Value::String("https://www.w3.org/ns/did/v1".to_owned()),
-            Value::String("https://w3id.org/security/suites/ed25519-2020/v1".to_owned()),
+            Value::String("https://w3id.org/security/jwk/v1".to_owned()),
         ]
     }
 
@@ -367,11 +367,11 @@ mod tests {
     }
 
     #[test]
-    fn base_context_second_is_ed25519_suite() {
+    fn base_context_second_is_jwk() {
         let ctx = DidDocument::base_context();
         assert_eq!(
             ctx[1],
-            Value::String("https://w3id.org/security/suites/ed25519-2020/v1".to_owned())
+            Value::String("https://w3id.org/security/jwk/v1".to_owned())
         );
     }
 
@@ -425,7 +425,7 @@ mod tests {
         let mut doc = DidDocument::empty(&did);
         doc.verification_method.push(VerificationMethod {
             id: format!("{}#key-0", did),
-            r#type: "Ed25519VerificationKey2020".to_owned(),
+            r#type: "ML-DSA-87".to_owned(),
             controller: did.to_string(),
             public_key_multibase: Some("zFakeKey".to_owned()),
             public_key_jwk: None,
@@ -528,13 +528,13 @@ mod tests {
         // changed the JSON key would break every consumer while every test that
         // only touches the struct stayed green.
         let meta = DidDocumentMetadata {
-            genesis_public_key_multibase: Some("zEd25519TestKey".to_owned()),
+            genesis_public_key_multibase: Some("zML-DSA-87TestKey".to_owned()),
             ..Default::default()
         };
         let json = serde_json::to_value(&meta).unwrap();
         assert_eq!(
             json.get("genesisPublicKeyMultibase"),
-            Some(&json!("zEd25519TestKey"))
+            Some(&json!("zML-DSA-87TestKey"))
         );
 
         // Absent, not null: `None` must not serialise as an explicit JSON null,
@@ -588,7 +588,7 @@ mod tests {
         let mut doc = DidDocument::empty(&did);
         doc.verification_method.push(VerificationMethod {
             id: format!("{}#key-0", did),
-            r#type: "Ed25519VerificationKey2020".to_owned(),
+            r#type: "ML-DSA-87".to_owned(),
             controller: did.to_string(),
             public_key_multibase: Some("zAbc".to_owned()),
             public_key_jwk: None,
@@ -617,7 +617,7 @@ mod tests {
         let mut doc = DidDocument::empty(&did);
         doc.verification_method.push(VerificationMethod {
             id: format!("{}#key-0", did),
-            r#type: "Ed25519VerificationKey2020".to_owned(),
+            r#type: "ML-DSA-87".to_owned(),
             controller: did.to_string(),
             public_key_multibase: Some("zTestKey".to_owned()),
             public_key_jwk: None,

@@ -1,7 +1,7 @@
 # Fly.io deployment for the did-crdt HTTP resolver.
 #
-# Runs the full node (service + sync): axum HTTP API in front of the CRDT
-# DocStore, with pkarr DHT discovery and iroh-gossip delta propagation.
+# Runs the local HTTP resolver with durable snapshots. A fresh volume or
+# an explicit data migration is required. Peer discovery is disabled.
 #
 #   POST /dids              create a DID
 #   GET  /:did              resolve a DID document
@@ -27,7 +27,6 @@ swap_size_mb = 512
   # Cold-start resolution budget. Fly's proxy will hold the request, but keep
   # the total under a typical client timeout.
   RESOLVE_TIMEOUT_MS    = "10000"
-  DHT_LOOKUP_TIMEOUT_MS = "5000"
 
 [mounts]
   source       = "did_crdt_data"
