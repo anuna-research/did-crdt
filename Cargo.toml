@@ -17,7 +17,8 @@ anchor  = []
 
 [dependencies]
 # ── pure core ────────────────────────────────────────────────────────────────
-crdts   = "7"
+cbcl-core = "=0.3.1"
+cbcl-parser = { version = "=0.3.1", default-features = false }
 blake3  = "1"
 serde   = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,7 +47,7 @@ pkarr       = { version = "2", optional = true, features = ["async", "relay"] }
 
 # ── wasm32 WASM-compatible getrandom backends ────────────────────────────────
 # Multiple major versions are in the dep tree (0.2, 0.3, 0.4) from
-# ml-dsa/k256/crdts transitively.  For wasm32-unknown-unknown each
+# AWS-LC browser bindings and k256 transitively. For wasm32-unknown-unknown each
 # version needs a specific feature to compile.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 aws-lc-browser = { path = "aws-lc-browser" }

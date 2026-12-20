@@ -16,6 +16,10 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
+    extract::Request,
+    http::{header, HeaderValue},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
     Router,
 };
@@ -52,11 +56,27 @@ pub struct ServerConfig {
     pub disable_dht_publish: bool,
 
     /// Total timeout for cold-start DID resolution (DHT lookup + bootstrap).
-    /// Env: `RESOLVE_TIMEOUT_MS`, default: `10_000`.
+    /// Env: `RESOLVE_TIMEOUT_MS`, default: `1_500`.
+    ///
+    /// THE DEFAULT IS SET BY THE CALLER'S DEADLINE, NOT BY OUR PATIENCE.
+    /// Selfsame's resolver client — the one client `did-crdt-service-v1` is
+    /// defined for — gives the whole HTTP request 3,000 ms
+    /// (`selfsame-app-identity-net`, `RESOLVER_DEADLINE`). A resolution that
+    /// takes longer than that is not a slow answer, it is no answer: the caller
+    /// has already recorded a timeout and moved on, so every millisecond spent
+    /// past its deadline is spent on nobody's behalf.
+    ///
+    /// 1,500 ms leaves the rest of that budget for connection setup, TLS and
+    /// transfer. It is deliberately well under, rather than just under, because
+    /// the deadline covers the round trip and we do not know the caller's RTT.
     pub resolve_timeout_ms: u64,
 
     /// DHT lookup sub-timeout in milliseconds.
-    /// Env: `DHT_LOOKUP_TIMEOUT_MS`, default: `5_000`.
+    /// Env: `DHT_LOOKUP_TIMEOUT_MS`, default: `1_000`.
+    ///
+    /// Kept strictly below `resolve_timeout_ms` so the two are coherent: a sub-
+    /// timeout longer than the total it sits inside can never be the thing that
+    /// fires, which makes it a number that looks like a control and is not one.
     pub dht_lookup_timeout_ms: u64,
 
     /// Opt this node into bootstrapping every DID announced on the gossip
@@ -76,8 +96,8 @@ impl Default for ServerConfig {
             // a service-only build (no "sync" feature).
             dht_relay_url: "https://relay.pkarr.org".to_owned(),
             disable_dht_publish: false,
-            resolve_timeout_ms: 10_000,
-            dht_lookup_timeout_ms: 5_000,
+            resolve_timeout_ms: 1_500,
+            dht_lookup_timeout_ms: 1_000,
             replicate_all: false,
         }
     }
@@ -106,7 +126,8 @@ pub struct AppState {
     pub(crate) snapshots: Option<Arc<super::snapshots::Snapshots>>,
     /// Prometheus metrics.
     pub metrics: Arc<Metrics>,
-    /// Total timeout for cold-start DID resolution.
+    /// Total timeout for cold-start DID resolution. See
+    /// [`ServerConfig::resolve_timeout_ms`] for why the default is what it is.
     pub resolve_timeout: Duration,
 }
 
@@ -124,7 +145,7 @@ impl AppState {
             #[cfg(not(feature = "sync"))]
             snapshots: None,
             metrics: Arc::new(Metrics::new()),
-            resolve_timeout: Duration::from_millis(10_000),
+            resolve_timeout: Duration::from_millis(1_500),
         }
     }
 }
@@ -175,6 +196,25 @@ pub fn build_router(state: AppState) -> Router {
                 ))
                 .with_state(super::rendezvous::Mailbox::new()),
         )
+        .merge(super::escrow::router())
+        .layer(middleware::from_fn(allow_cross_origin_reads))
+}
+
+/// Every response carries `access-control-allow-origin: *`.
+///
+/// DID documents and their signed closures are public, verifier-replayed
+/// material — a browser verifier (the chat application's credential/v2
+/// payload check) fetches them cross-origin, and without this header the
+/// browser blocks the read and the pairing ceremony dies at its final step.
+/// A wildcard grants no authority: writes stay POST-only and are refused by
+/// their own handlers, and nothing here is credentialed.
+async fn allow_cross_origin_reads(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    response
 }
 
 // ── Server ────────────────────────────────────────────────────────────────────
@@ -457,6 +497,83 @@ mod tests {
 
     fn make_app() -> Router {
         build_router(AppState::new())
+    }
+
+    /// A browser verifier fetches DID documents cross-origin; every response —
+    /// hits and misses alike — must carry the CORS read header or the browser
+    /// discards the body and the caller sees only an opaque network error.
+    #[tokio::test]
+    async fn every_response_allows_cross_origin_reads() {
+        let app = make_app();
+        for uri in ["/health", "/did:crdt:absent"] {
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .header("origin", "https://chat.anuna.io")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|value| value.to_str().ok()),
+                Some("*"),
+                "{uri} must be readable cross-origin",
+            );
+        }
+    }
+
+    // ── Timeout defaults ──────────────────────────────────────────────────────
+
+    /// The deadline `did-crdt-service-v1`'s only defined client gives the whole
+    /// HTTP request: `selfsame-app-identity-net`'s `RESOLVER_DEADLINE`.
+    const SELFSAME_RESOLVER_DEADLINE_MS: u64 = 3_000;
+
+    /// A resolution slower than the caller's deadline is not a slow answer, it
+    /// is no answer — the caller has recorded a timeout and moved on. This is
+    /// asserted against the client's constant rather than against `1_500`, so
+    /// the test states the invariant instead of restating the default.
+    #[test]
+    fn cold_start_resolution_finishes_inside_the_clients_deadline() {
+        let config = ServerConfig::default();
+        assert!(
+            config.resolve_timeout_ms < SELFSAME_RESOLVER_DEADLINE_MS,
+            "resolve_timeout_ms {} must be under the client's {} ms deadline",
+            config.resolve_timeout_ms,
+            SELFSAME_RESOLVER_DEADLINE_MS,
+        );
+        // Room for connection setup, TLS and transfer: the client's deadline
+        // covers the round trip, and this service does not know the caller's
+        // RTT. Half the budget is the crude, defensible split.
+        assert!(
+            config.resolve_timeout_ms <= SELFSAME_RESOLVER_DEADLINE_MS / 2,
+            "resolve_timeout_ms {} leaves too little of the {} ms budget for the round trip",
+            config.resolve_timeout_ms,
+            SELFSAME_RESOLVER_DEADLINE_MS,
+        );
+    }
+
+    /// A sub-timeout longer than the total it sits inside can never fire, which
+    /// makes it a number that looks like a control and is not one.
+    #[test]
+    fn the_dht_sub_timeout_can_actually_fire() {
+        let config = ServerConfig::default();
+        assert!(
+            config.dht_lookup_timeout_ms < config.resolve_timeout_ms,
+            "dht_lookup_timeout_ms {} must be under resolve_timeout_ms {}",
+            config.dht_lookup_timeout_ms,
+            config.resolve_timeout_ms,
+        );
+    }
+
+    /// `AppState::new()` is used by callers that never build a `ServerConfig`,
+    /// so its default has to agree — they drifted apart before this test.
+    #[test]
+    fn the_two_defaults_agree() {
+        assert_eq!(
+            AppState::new().resolve_timeout,
+            Duration::from_millis(ServerConfig::default().resolve_timeout_ms),
+        );
     }
 
     // ── GET /metrics ──────────────────────────────────────────────────────────

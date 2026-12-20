@@ -1,8 +1,7 @@
 //! Typed CRDT field wrappers for the DID document model.
 //!
-//! Each field is a thin wrapper over a primitive CRDT from the `crdts` crate,
-//! enriched with DID-specific invariants (deactivation latch, rotation seq
-//! check, etc.).
+//! CBCL joins arbitrate registers, revocations and deactivation. Typed key
+//! records and observed-remove endpoint dots retain their DID-specific joins.
 //!
 //! | Field               | CRDT Type    | Semantics                              |
 //! |---------------------|--------------|----------------------------------------|
@@ -15,14 +14,85 @@
 //! | revokedVMs          | G-Set        | Grow-only set of revoked key IDs (2P-Set remove half) |
 //! | deactivated         | Max-Register | Boolean latch — once true, stays true  |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crdts::{CvRDT, GSet, LWWReg};
+use cbcl_core::{
+    hlc::Hlc,
+    lattice::{Key, L},
+    state::Value as Contribution,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::delta::{default_relationships, SuiteType, VerificationRelationship};
 use crate::core::hlc::HlcTimestamp;
+
+// Keep the existing snapshot shape while joining the underlying sets.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GSet<T: Ord> {
+    value: BTreeSet<T>,
+}
+
+impl<T: Ord> Default for GSet<T> {
+    fn default() -> Self {
+        Self {
+            value: BTreeSet::new(),
+        }
+    }
+}
+
+impl GSet<String> {
+    fn join(&mut self, other: BTreeSet<String>) {
+        let left = L::Addrs(std::mem::take(&mut self.value));
+        let L::Addrs(value) = left.join(L::Addrs(other)) else {
+            unreachable!()
+        };
+        self.value = value;
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Register<T, M> {
+    val: T,
+    marker: M,
+}
+
+trait Arbitration {
+    fn key(&self) -> Key;
+}
+
+impl Arbitration for HlcTimestamp {
+    fn key(&self) -> Key {
+        // Fixed width preserves unsigned node ordering under lexical comparison.
+        Key {
+            hlc: self.clock(),
+            signer: format!("{:016x}", self.node_id),
+            address: String::new(),
+        }
+    }
+}
+
+impl Arbitration for ActiveKeyMarker {
+    fn key(&self) -> Key {
+        Key {
+            hlc: Hlc::new(self.seq, 0),
+            signer: String::new(),
+            address: blake3::Hash::from_bytes(self.key_hash).to_hex().to_string(),
+        }
+    }
+}
+
+impl<T, M: Arbitration> Register<T, M> {
+    fn update(&mut self, val: T, marker: M) {
+        // Carry a selection bit so arbitrary JSON stays lossless and equal
+        // markers retain the incumbent, as required by the DID register.
+        let current = L::Chain(Some((self.marker.key(), None)));
+        let incoming = L::Chain(Some((marker.key(), Some(Contribution::Bool(true)))));
+        if matches!(current.join(incoming), L::Chain(Some((_, Some(_))))) {
+            *self = Self { val, marker };
+        }
+    }
+}
 
 /// A node identifier — the lower 64 bits of a node's public-key hash, carried
 /// by [`HlcTimestamp::node_id`]. Used as the per-node key of the
@@ -74,7 +144,7 @@ impl VerificationMethods {
         suite_type: SuiteType,
         relationships: Vec<VerificationRelationship>,
     ) {
-        self.0.insert(VerificationMethodEntry {
+        self.0.value.insert(VerificationMethodEntry {
             id,
             public_key_multibase,
             suite_type,
@@ -89,12 +159,12 @@ impl VerificationMethods {
 
     /// Returns a sorted snapshot of all entries.
     pub fn entries(&self) -> Vec<VerificationMethodEntry> {
-        self.0.read().into_iter().collect()
+        self.0.value.iter().cloned().collect()
     }
 
     /// Merge another set into this one (set union — idempotent).
     pub fn merge(&mut self, other: Self) {
-        CvRDT::merge(&mut self.0, other.0);
+        self.0.value.extend(other.0.value);
     }
 }
 
@@ -115,22 +185,22 @@ impl Revocations {
 
     /// Mark `credential_id` as revoked.
     pub fn insert(&mut self, credential_id: String) {
-        self.0.insert(credential_id);
+        self.0.join(BTreeSet::from([credential_id]));
     }
 
     /// Returns `true` if `credential_id` has been revoked.
     pub fn contains(&self, credential_id: &str) -> bool {
-        self.0.contains(&credential_id.to_owned())
+        self.0.value.contains(credential_id)
     }
 
     /// Returns a sorted snapshot of all revoked IDs.
     pub fn entries(&self) -> Vec<String> {
-        self.0.read().into_iter().collect()
+        self.0.value.iter().cloned().collect()
     }
 
     /// Merge another revocation set into this one (set union — idempotent).
     pub fn merge(&mut self, other: Self) {
-        CvRDT::merge(&mut self.0, other.0);
+        self.0.join(other.0.value);
     }
 }
 
@@ -156,22 +226,22 @@ impl RevokedVerificationMethods {
 
     /// Mark `key_id` as revoked.
     pub fn insert(&mut self, key_id: String) {
-        self.0.insert(key_id);
+        self.0.join(BTreeSet::from([key_id]));
     }
 
     /// Returns `true` if `key_id` has been revoked.
     pub fn contains(&self, key_id: &str) -> bool {
-        self.0.contains(&key_id.to_owned())
+        self.0.value.contains(key_id)
     }
 
     /// Returns a sorted snapshot of all revoked key IDs.
     pub fn entries(&self) -> Vec<String> {
-        self.0.read().into_iter().collect()
+        self.0.value.iter().cloned().collect()
     }
 
     /// Merge another revocation set into this one (set union — idempotent).
     pub fn merge(&mut self, other: Self) {
-        CvRDT::merge(&mut self.0, other.0);
+        self.0.join(other.0.value);
     }
 }
 
@@ -350,12 +420,12 @@ impl ServiceEndpoints {
 
 /// Per-field last-writer-wins map for arbitrary document metadata.
 ///
-/// Each key is associated with a [`LWWReg`] whose marker is an
+/// Each key is associated with a register whose marker is an
 /// [`HlcTimestamp`].  On merge, for every key present in both maps the entry
 /// with the greater (later) timestamp wins; keys present in only one map are
 /// preserved as-is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct DocumentData(BTreeMap<String, LWWReg<Value, HlcTimestamp>>);
+pub struct DocumentData(BTreeMap<String, Register<Value, HlcTimestamp>>);
 
 impl DocumentData {
     /// Create an empty map.
@@ -370,7 +440,7 @@ impl DocumentData {
     pub fn set(&mut self, key: String, value: Value, timestamp: HlcTimestamp) {
         self.0
             .entry(key)
-            .or_insert_with(|| LWWReg {
+            .or_insert_with(|| Register {
                 val: Value::Null,
                 marker: HlcTimestamp::default(),
             })
@@ -395,7 +465,7 @@ impl DocumentData {
         for (key, reg) in other.0 {
             self.0
                 .entry(key)
-                .or_insert_with(|| LWWReg {
+                .or_insert_with(|| Register {
                     val: Value::Null,
                     marker: HlcTimestamp::default(),
                 })
@@ -435,11 +505,11 @@ impl ActiveKeyMarker {
 /// An absent active key (no rotation has occurred yet) is represented as
 /// `None`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ActiveKey(LWWReg<Option<String>, ActiveKeyMarker>);
+pub struct ActiveKey(Register<Option<String>, ActiveKeyMarker>);
 
 impl Default for ActiveKey {
     fn default() -> Self {
-        Self(LWWReg {
+        Self(Register {
             val: None,
             marker: ActiveKeyMarker::default(),
         })
@@ -473,7 +543,7 @@ impl ActiveKey {
 
     /// Merge another `ActiveKey` into this one (higher marker wins).
     pub fn merge(&mut self, other: Self) {
-        CvRDT::merge(&mut self.0, other.0);
+        self.0.update(other.0.val, other.0.marker);
     }
 }
 
@@ -496,7 +566,7 @@ impl Deactivated {
 
     /// Deactivate — sets the latch to `true` permanently.
     pub fn set(&mut self) {
-        self.0 = true;
+        self.merge(Self(true));
     }
 
     /// Returns `true` if the DID has been deactivated.
@@ -506,7 +576,7 @@ impl Deactivated {
 
     /// Merge another latch into this one (boolean OR — idempotent).
     pub fn merge(&mut self, other: Self) {
-        self.0 |= other.0;
+        self.0 = matches!(L::Bool(self.0).join(L::Bool(other.0)), L::Bool(true));
     }
 }
 
@@ -546,7 +616,7 @@ impl Deactivated {
 // remove. It also brings tombstones, which cannot be collected without causal
 // stability this design deliberately lacks.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct AlsoKnownAs(LWWReg<Vec<String>, HlcTimestamp>);
+pub struct AlsoKnownAs(Register<Vec<String>, HlcTimestamp>);
 
 impl AlsoKnownAs {
     /// Create an empty alias set.
@@ -591,6 +661,40 @@ impl AlsoKnownAs {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_snapshots_survive_cbcl_joins() {
+        let snapshot = json!({"value":["a","b"]});
+        let mut revoked: Revocations = serde_json::from_value(snapshot.clone()).unwrap();
+        revoked.insert("a".into());
+        assert_eq!(serde_json::to_value(revoked).unwrap(), snapshot);
+
+        let data = json!({"k":{"val":{"nested":[null,42]},"marker":{
+            "wall_ms":1,"logical":2,"node_id":15
+        }}});
+        let mut map: DocumentData = serde_json::from_value(data.clone()).unwrap();
+        let mut stamp = HlcTimestamp {
+            wall_ms: 1,
+            logical: 2,
+            node_id: 15,
+        };
+        map.set("k".into(), json!("duplicate"), stamp);
+        assert_eq!(serde_json::to_value(&map).unwrap(), data);
+        stamp.node_id = 16;
+        map.set("k".into(), json!("new"), stamp);
+        assert_eq!(map.get("k"), Some(&json!("new")));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn cbcl_keys_preserve_did_order(a in proptest::arbitrary::any::<(u64,u32,u64,[u8;32])>(),
+                                         b in proptest::arbitrary::any::<(u64,u32,u64,[u8;32])>()) {
+            let stamp = |node_id| HlcTimestamp { wall_ms:a.0, logical:a.1, node_id };
+            let rotation = |key_hash| ActiveKeyMarker { seq:b.0, key_hash };
+            assert_eq!(stamp(a.2).key().cmp(&stamp(b.2).key()), a.2.cmp(&b.2));
+            assert_eq!(rotation(a.3).key().cmp(&rotation(b.3).key()), a.3.cmp(&b.3));
+        }
+    }
 
     // ── VerificationMethods ───────────────────────────────────────────────────
 

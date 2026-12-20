@@ -60,13 +60,23 @@ flowchart LR
     revgset -. "VC status<br/>(out-of-band)" .-> DID
 ```
 
+The core uses [CBCL v0.3.1](https://git.anuna.io/anuna-research/cbcl-rs/src/tag/v0.3.1) through the pinned `cbcl-core` crate. CBCL advances hybrid clocks and joins credential and key revocations (`Addrs`), metadata and key rotations (`Chain`), and deactivation (`Bool`). Verification records retain typed set union. Service endpoints retain their observed-remove dots and version vectors. The signed JSON delta format, parent hashes and DID authorization rules remain unchanged.
+
 An incoming signed delta is signature-verified and dispatched to the appropriate CRDT field. Verification methods and their revocations form a 2P-Set (`authorized = added \ revoked`). The product of these seven CRDTs is itself a CRDT — by the CALM theorem the state-based merge is order-independent — and is projected to a W3C DID Document by `resolve()`. Credential revocations live in a separate G-Set consumed by VC verifiers, not the DID Document itself.
+
+## Transferable controller
+
+[Run the CBCL escrow profile](docs/escrow.md) to create a signed DID, register
+a successor, transfer the single controller right, and sync verified evidence.
+Controller registration and transfer require ML-DSA-87.
+The Rust API is `EscrowDocument`. The CLI is `did-crdt-escrow` and the HTTP
+routes are under `/escrow/:did`.
 
 ## Features
 
 - **Pure core with zero I/O** — deterministic CRDT logic with no async, no side effects
 - **CRDT composition** — G-Set, OR-Set, LWW-Map, and Max-Register fields per document
-- **Multi-key signatures** — Ed25519 and secp256k1 with Linked-Data Proofs
+- **Multi-key signatures** — ML-DSA-87 and secp256k1 with Linked-Data Proofs
 - **Hybrid Logical Clocks** — causal ordering even under clock skew
 - **P2P sync** — delta propagation via iroh-gossip (feature-gated)
 - **HTTP service** — axum-based REST API with Prometheus metrics (feature-gated)
@@ -177,12 +187,18 @@ cargo bench --bench resolve
 
 ## License
 
-MIT OR Apache-2.0
+Licensed under either of
 
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
+  <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or
+  <https://opensource.org/licenses/MIT>)
+
+at your option, which is what the `MIT OR Apache-2.0` in `Cargo.toml` means.
 
 ## ML-DSA-87 migration
 
-The default delta suite uses RustCrypto ML-DSA-87 over the existing canonical signing input. Its public keys are 2,592 bytes and its signatures are 4,627 bytes. Existing identities need a fresh genesis and registration because the suite contributes to the DID hash. The separate secp256k1 suite remains classical.
+The default delta suite uses AWS-LC ML-DSA-87 over the existing canonical signing input. Its public keys are 2,592 bytes and its signatures are 4,627 bytes. Existing identities need a fresh genesis and registration because the suite contributes to the DID hash. The separate secp256k1 suite remains classical.
 
 Build the configured resolver with `cargo build --locked --features service --bin did-crdt-service`. This build excludes pkarr and iroh. It serves signed updates at `/dids/:did/closure`. Configure trusted resolver addresses independently and verify the returned deltas against the expected DID. The Docker image uses this build. Set STORAGE_PATH to a fresh local volume for durable snapshots. The service rejects classical proofs and verification method additions. The service never negotiates TLS itself. Deployment must supply transport security separately.
 

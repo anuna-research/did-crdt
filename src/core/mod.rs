@@ -13,6 +13,7 @@ pub mod dag;
 pub mod delta;
 pub mod did;
 pub mod document;
+pub mod escrow;
 pub mod hlc;
 pub mod recon;
 pub mod resolve;

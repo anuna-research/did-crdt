@@ -1,0 +1,30 @@
+; One controller right. No issuer may mint. Amounts and the signed delta
+; commitment are derived by the host, never supplied by a remote sender.
+(define did-control (cbcl) @did-author
+  (:resource-requirements ((max-depth 16) (max-expansion-size 4096)))
+  (:roles (founder (* member)))
+  (extend open (to allocations) :from founder :to (founder member)
+    (tell to :allocations allocations))
+  (extend mint (to amount) :from founder :to (founder member)
+    (tell to :amount amount))
+  (extend close (to amount digest) :from member :to (founder member)
+    (tell to :amount amount :digest digest))
+  (extend handover (to recipient amount digest) :from member :to (founder member)
+    (tell to :recipient recipient :amount amount :digest digest))
+  (extend write (to digest) :from member :to (founder member)
+    (tell to :digest digest))
+  (shape open (require :allocations list))
+  (shape mint (require :amount integer))
+  (shape close (require :amount integer) (require :digest string))
+  (shape handover (require :recipient symbol) (require :amount integer) (require :digest string))
+  (shape write (require :digest string))
+  (protocol (then begin open) (then open mint) (then open close)
+            (then open handover) (then open write))
+  (state
+    (control (bounded-counter
+      (floor 0)
+      (initial-rights open :allocations)
+      (issuers ())
+      (increment mint :amount)
+      (decrement close :amount)
+      (transfer handover :recipient :amount)))))

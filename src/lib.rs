@@ -72,6 +72,7 @@ pub use crate::core::{
     delta::{SignedDelta, SuiteType, VerificationRelationship},
     did::Did,
     document::Document,
+    escrow::EscrowDocument,
     resolve::{DidDocument, ResolutionResult},
 };
 

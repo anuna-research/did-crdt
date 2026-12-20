@@ -91,7 +91,7 @@ impl Hlc {
     /// The returned timestamp is strictly greater than the last timestamp
     /// issued by this clock.
     pub fn send(&mut self, clock: &impl ClockSource) -> HlcTimestamp {
-        self.advance_send(clock.wall_ms())
+        self.advance(clock.wall_ms(), None)
     }
 
     /// **Advance-on-receive**: advance the clock on receipt of a remote
@@ -100,43 +100,26 @@ impl Hlc {
     /// The returned timestamp is strictly greater than both the local clock
     /// and the remote timestamp, preserving causality.
     pub fn recv(&mut self, remote: HlcTimestamp, clock: &impl ClockSource) -> HlcTimestamp {
-        self.advance_recv(remote, clock.wall_ms())
+        self.advance(clock.wall_ms(), Some(remote))
     }
 
     // ── internal helpers ─────────────────────────────────────────────────────
 
-    fn advance_send(&mut self, now_ms: u64) -> HlcTimestamp {
-        let wall = now_ms.max(self.last.wall_ms);
-        let logical = if wall == self.last.wall_ms {
-            self.last.logical + 1
-        } else {
-            0
-        };
-        self.last = HlcTimestamp {
-            wall_ms: wall,
-            logical,
-            node_id: self.last.node_id,
-        };
+    fn advance(&mut self, now_ms: u64, remote: Option<HlcTimestamp>) -> HlcTimestamp {
+        let next = self
+            .last
+            .clock()
+            .advance(now_ms, remote.map(HlcTimestamp::clock))
+            .expect("HLC logical counter exhausted");
+        self.last.wall_ms = next.physical_ms;
+        self.last.logical = next.logical;
         self.last
     }
+}
 
-    fn advance_recv(&mut self, remote: HlcTimestamp, now_ms: u64) -> HlcTimestamp {
-        let wall = now_ms.max(self.last.wall_ms).max(remote.wall_ms);
-        let logical = if wall == self.last.wall_ms && wall == remote.wall_ms {
-            self.last.logical.max(remote.logical) + 1
-        } else if wall == self.last.wall_ms {
-            self.last.logical + 1
-        } else if wall == remote.wall_ms {
-            remote.logical + 1
-        } else {
-            0
-        };
-        self.last = HlcTimestamp {
-            wall_ms: wall,
-            logical,
-            node_id: self.last.node_id,
-        };
-        self.last
+impl HlcTimestamp {
+    pub(crate) fn clock(self) -> cbcl_core::hlc::Hlc {
+        cbcl_core::hlc::Hlc::new(self.wall_ms, self.logical)
     }
 }
 

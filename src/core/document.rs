@@ -240,6 +240,10 @@ fn topo_order_bundle(by_hash: &HashMap<DeltaHash, SignedDelta>) -> Result<Vec<De
 /// that relation — so the drift would surface as an unexplained verification
 /// failure at a consumer, arbitrarily far from the change that caused it.
 fn derive_did(public_key_multibase: &str) -> Result<Did> {
+    derive_in_domain(public_key_multibase, &[])
+}
+
+fn derive_in_domain(public_key_multibase: &str, domain: &[u8]) -> Result<Did> {
     let timestamp = HlcTimestamp::default();
 
     // A placeholder fragment, because the real key id embeds the DID, which
@@ -253,7 +257,12 @@ fn derive_did(public_key_multibase: &str) -> Result<Did> {
     let signer_key = public_key_multibase.to_owned();
 
     let seed_bytes = serde_json::to_vec(&(&timestamp, &proto_op, &signer_key))?;
-    Ok(Did::from_creation_hash(&blake3::hash(&seed_bytes)))
+    Ok(Did::from_creation_hash(
+        &blake3::Hasher::new()
+            .update(domain)
+            .update(&seed_bytes)
+            .finalize(),
+    ))
 }
 
 impl Document {
@@ -305,11 +314,18 @@ impl Document {
     /// infrastructure is wired in this phase; callers that need signed creation
     /// deltas must fill `signature` before broadcasting.
     pub fn new(public_key_multibase: &str) -> Result<(Self, SignedDelta)> {
+        Self::new_in_domain(public_key_multibase, &[])
+    }
+
+    pub(crate) fn new_in_domain(
+        public_key_multibase: &str,
+        domain: &[u8],
+    ) -> Result<(Self, SignedDelta)> {
         // Genesis timestamp — all-zero so every subsequent delta is causally
         // later and the creation event is reproducible across replicas.
         let timestamp = HlcTimestamp::default();
         let signer_key = public_key_multibase.to_owned();
-        let did = derive_did(public_key_multibase)?;
+        let did = derive_in_domain(public_key_multibase, domain)?;
 
         // Now that we know the DID, build the real key id.
         let key_id = format!("{}#key-0", did);

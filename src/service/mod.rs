@@ -9,6 +9,7 @@
 //! - `PUT/GET /rendezvous/{slot}` — blind mailbox (selfsame SPEC-001 CON-002)
 //! - `GET  /metrics`           — prometheus metrics endpoint
 
+mod escrow;
 pub mod handlers;
 pub mod metrics;
 pub mod rendezvous;

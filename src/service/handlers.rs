@@ -49,7 +49,7 @@ pub struct CreateDidResponse {
 
 // ── Error helper ──────────────────────────────────────────────────────────────
 
-fn core_error_response(err: Error) -> Response {
+pub(super) fn core_error_response(err: Error) -> Response {
     match err {
         Error::InvalidDid(_) | Error::Serialisation(_) => {
             (StatusCode::BAD_REQUEST, err.to_string()).into_response()
